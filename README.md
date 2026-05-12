@@ -134,11 +134,33 @@ All metrics are namespaced `query_killer_*` and are the only metrics exposed by 
 
 ## Sample Log Output
 
+The service uses the built-in .NET `Json` console formatter so each log event is a single line of structured JSON. This plays nicely with container log drivers (one CloudWatch event per log entry, no orphaned indented "message" lines) and lets log aggregators query fields directly:
+
+```json
+{"Timestamp":"2026-05-12T18:00:01.123Z ","EventId":0,"LogLevel":"Warning","Category":"QueryKillerService","Message":"Killed query Id=53457684 User=IntegrationsProduction Time=144s Db=integrations_production_main Host=10.0.3.162:51983 Info=\"SELECT * FROM big_table WHERE ...\"","State":{...}}
+{"Timestamp":"2026-05-12T18:00:06.456Z ","EventId":0,"LogLevel":"Warning","Category":"QueryKillerService","Message":"[DryRun] Would kill query Id=53457690 User=CoreProduction Time=42s Db=core_production_main Host=10.0.2.171:11696 Info=\"SELECT count(*) FROM ...\"","State":{...}}
 ```
-warn: QueryKillerService[0]
-      Killed query Id=53457684 User=IntegrationsProduction Time=144s Db=integrations_production_main Host=10.0.3.162:51983 Info="SELECT * FROM big_table WHERE ..."
-warn: QueryKillerService[0]
-      [DryRun] Would kill query Id=53457690 User=CoreProduction Time=42s Db=core_production_main Host=10.0.2.171:11696 Info="SELECT count(*) FROM ..."
+
+If you'd rather have the classic human-readable two-line format locally (e.g. for `docker compose logs -f`), override the formatter via env var:
+
+```sh
+- Logging__Console__FormatterName=simple
+```
+
+### CloudWatch tips
+
+With JSON logging, prefer field-based metric filters over token matching — they're reliable and case-safe:
+
+```
+{ $.LogLevel = "Error" || $.LogLevel = "Critical" }
+```
+
+And in CloudWatch Logs Insights:
+
+```
+fields @timestamp, LogLevel, Category, Message, Exception
+| filter LogLevel in ["Error", "Critical"]
+| sort @timestamp desc
 ```
 
 ## Notes on the SingleStore connector
