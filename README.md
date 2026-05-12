@@ -1,0 +1,167 @@
+# Query Killer
+
+A self-hosted "kill switch" for SingleStore that simulates per-user query timeouts. It periodically polls `SHOW PROCESSLIST` and issues `KILL QUERY <id>` for `SELECT` queries from configured users that have exceeded their per-user timeout.
+
+## Why?
+
+Query timeouts (`max_execution_time`, per-user resource limits, etc.) are not available on the **free** or **self-managed** editions of SingleStore. A runaway analytics query from a single application can saturate the cluster and impact every other workload sharing it.
+
+This service fills that gap. Configure it once with a map of `username -> timeout (seconds)`, point it at your cluster, and it will keep an eye on long-running `SELECT` queries from those users and kill the ones that overstay their welcome.
+
+## How It Works
+
+1. Every `PollIntervalSeconds` (default `5s`) the service runs `SHOW PROCESSLIST` against your cluster.
+2. For each row, it decides whether the query should be killed using these rules:
+   - The row's connection is not our own (we never kill ourselves).
+   - The `User` is present in `Killer.UserTimeouts`.
+   - The `Command` is `Query` (so `Sleep`, `Daemon`, `Connect`, etc. are ignored).
+   - The `Info` (the actual SQL) starts with one of `Killer.KillableStatementPrefixes` (default `SELECT` and `WITH`). `INSERT`, `UPDATE`, `UPSERT`, `DELETE`, `SHOW`, … are never killed by default.
+   - The `Time` (seconds since the query started) is `>=` the user's configured timeout.
+3. Each match is killed with `KILL QUERY <id>`, which terminates the running statement but leaves the client's connection alive so the application sees a clean error instead of being disconnected.
+4. Every poll, every kill, and every error is logged structurally and exported as Prometheus metrics on `/metrics`.
+
+## Installation & Setup
+
+### Prerequisites
+
+- Docker & Docker Compose (or any container runtime)
+- A reachable SingleStore (or MySQL) cluster
+
+### Running Locally
+
+1. Clone the repository:
+   ```sh
+   git clone https://github.com/Sfonxs/query-killer.git
+   cd query-killer
+   ```
+2. Edit [docker-compose.yml](./docker-compose.yml) — at minimum set `SingleStore__User`, `SingleStore__Password`, `SingleStore__Host`, and your `Killer__UserTimeouts__*` entries.
+3. Build and run:
+   ```sh
+   docker-compose up -d --build
+   ```
+4. Metrics are exposed at `http://localhost:9092/metrics`.
+
+> The bundled `singlestore` service uses the official `ghcr.io/singlestore-labs/singlestoredb-dev` dev image and requires a free `SINGLESTORE_LICENSE`. If you already have a SingleStore cluster, simply remove the `singlestore` service from compose and point `SingleStore__Host` at your cluster.
+
+### Running in Production
+
+Pin the published image and supply secrets via your orchestrator:
+
+```yaml
+services:
+  query-killer:
+    image: ghcr.io/sfonxs/query-killer:latest
+    restart: always
+    environment:
+      - SingleStore__Host=db.internal
+      - SingleStore__Port=3306
+      - SingleStore__User=query_killer
+      - SingleStore__Password=${QK_PASSWORD}
+      - SingleStore__SslMode=Required
+      - Killer__PollIntervalSeconds=5
+      - Killer__DryRun=false
+      - Killer__UserTimeouts__IntegrationsProduction=60
+      - Killer__UserTimeouts__CoreProduction=30
+    ports:
+      - '9092:8080'
+```
+
+The DB user the killer connects with needs the standard `PROCESS` privilege (to see other users' queries via `SHOW PROCESSLIST`) and `SUPER` (or appropriate `KILL` privilege) to kill them.
+
+## Configuration
+
+The service can be configured via [`appsettings.json`](./QueryKiller.AspNetCore/appsettings.json) or environment variables. Use `__` (double underscore) instead of `:` when configuring via env vars (this is the standard ASP.NET Core convention).
+
+### `SingleStore` section
+
+| Setting                              | Description                                                                                              | Default       |
+|--------------------------------------|----------------------------------------------------------------------------------------------------------|---------------|
+| `SingleStore.Host`                   | Hostname or IP of the SingleStore cluster.                                                               | `localhost`   |
+| `SingleStore.Port`                   | TCP port.                                                                                                | `3306`        |
+| `SingleStore.User`                   | Username with `PROCESS` and `KILL` privileges.                                                           | `root`        |
+| `SingleStore.Password`               | Password for the user.                                                                                   | ``            |
+| `SingleStore.Database`               | Default database. Optional — only needed if your auth setup requires a default DB.                      | ``            |
+| `SingleStore.SslMode`                | `None`, `Preferred`, `Required`, `VerifyCA`, or `VerifyFull`.                                            | `Preferred`   |
+| `SingleStore.ConnectTimeoutSeconds`  | Connection timeout.                                                                                      | `10`          |
+| `SingleStore.CommandTimeoutSeconds`  | Per-command timeout.                                                                                     | `10`          |
+| `SingleStore.AllowPublicKeyRetrieval`| Allow the connector to fetch the server's RSA public key over an unencrypted connection (for `caching_sha2_password`). Only relevant when `SslMode=None`. | `false`       |
+
+### `Killer` section
+
+| Setting                              | Description                                                                                                                        | Default                |
+|--------------------------------------|------------------------------------------------------------------------------------------------------------------------------------|------------------------|
+| `Killer.PollIntervalSeconds`         | How often to run `SHOW PROCESSLIST`.                                                                                               | `5`                    |
+| `Killer.DryRun`                      | When `true`, the service logs and emits the kill metric (with `dry_run="true"`) but does **not** issue `KILL QUERY`. Use this for safe rollout. | `false`                |
+| `Killer.KillableStatementPrefixes`   | Whitelist of leading SQL keywords that mark a statement as eligible for killing. Comments and whitespace at the start of `Info` are stripped before matching. | `["SELECT", "WITH"]` |
+| `Killer.UserTimeouts`                | Map of SingleStore username → timeout in seconds. Users not present in this map are **never** touched.                              | `{}`                   |
+
+#### Configuring `UserTimeouts` via environment variables
+
+```sh
+- Killer__UserTimeouts__IntegrationsProduction=60
+- Killer__UserTimeouts__CoreProduction=30
+- Killer__UserTimeouts__SomeAnalyticsUser=300
+```
+
+#### Customizing `KillableStatementPrefixes` via env vars
+
+```sh
+- Killer__KillableStatementPrefixes__0=SELECT
+- Killer__KillableStatementPrefixes__1=WITH
+```
+
+## API Endpoints
+
+| Endpoint   | Method | Description                                       |
+|------------|--------|---------------------------------------------------|
+| `/`        | `GET`  | Health check (returns `ok`).                      |
+| `/metrics` | `GET`  | Exposes Prometheus metrics for scraping.          |
+
+## Metrics
+
+All metrics are namespaced `query_killer_*` and are the only metrics exposed by the service (no default .NET runtime collectors are registered, keeping the surface clean).
+
+| Metric                                       | Type      | Labels                | Description                                                                                                  |
+|----------------------------------------------|-----------|-----------------------|--------------------------------------------------------------------------------------------------------------|
+| `query_killer_polls_total`                   | Counter   | `result`              | Total number of `SHOW PROCESSLIST` polls; `result` is `success` or `error`.                                  |
+| `query_killer_poll_duration_seconds`         | Histogram | —                     | Duration of each poll round-trip.                                                                            |
+| `query_killer_processlist_size`              | Gauge     | —                     | Rows returned by the most recent `SHOW PROCESSLIST`.                                                         |
+| `query_killer_eligible_queries`              | Gauge     | `user`                | Currently running queries (matching kill rules) per configured user, regardless of whether they timed out.   |
+| `query_killer_kills_total`                   | Counter   | `user`, `dry_run`     | Number of queries killed (or that would be killed in `DryRun`).                                              |
+| `query_killer_kill_failures_total`           | Counter   | `user`                | Number of `KILL QUERY` calls that errored.                                                                   |
+| `query_killer_killed_query_age_seconds`      | Histogram | `user`                | Age (in seconds) of queries at the moment they were killed.                                                  |
+| `query_killer_db_connection_errors_total`    | Counter   | —                     | Database connection / query errors during a poll.                                                            |
+
+## Sample Log Output
+
+```
+warn: QueryKillerService[0]
+      Killed query Id=53457684 User=IntegrationsProduction Time=144s Db=integrations_production_main Host=10.0.3.162:51983 Info="SELECT * FROM big_table WHERE ..."
+warn: QueryKillerService[0]
+      [DryRun] Would kill query Id=53457690 User=CoreProduction Time=42s Db=core_production_main Host=10.0.2.171:11696 Info="SELECT count(*) FROM ..."
+```
+
+## Notes on the SingleStore connector
+
+The service uses [`MySqlConnector`](https://mysqlconnector.net/), the high-performance async ADO.NET driver. SingleStore is wire-compatible with the MySQL protocol, and SingleStore themselves contributed the SingleStore-specific bits to MySqlConnector via [PR #968](https://github.com/mysql-net/MySqlConnector/pull/968). Using MySqlConnector lets us run integration tests against a stock MySQL container while keeping full SingleStore production support. If you prefer the dedicated [`SingleStoreConnector`](https://www.nuget.org/packages/SingleStoreConnector) fork instead, the DB-touching code is isolated in [`QueryKiller.AspNetCore/src/SingleStoreClient.cs`](./QueryKiller.AspNetCore/src/SingleStoreClient.cs) and only relies on standard ADO.NET surface, so swapping is straightforward.
+
+## Testing
+
+```sh
+dotnet test
+```
+
+The test suite contains:
+
+- **Unit tests** for `SqlStatementClassifier` (comment stripping, prefix matching, case-insensitivity) and `QueryKillerService` (decision rules, dry-run, kill failures, metrics) using a fake `ISingleStoreClient`.
+- **Integration tests** that boot a MySQL container via [Testcontainers](https://dotnet.testcontainers.org/) and exercise the full pipeline end-to-end: a long-running `SELECT SLEEP(...)` from a configured user is killed, an unconfigured user's query is left alone, and `DryRun` is verified to log+meter without issuing the kill.
+
+Tests require a working Docker daemon for the integration tests.
+
+## Contributing
+
+Contributions are welcome! Feel free to open issues or pull requests.
+
+## Contact
+
+For any inquiries, reach out via [GitHub Issues](https://github.com/Sfonxs/query-killer/issues).

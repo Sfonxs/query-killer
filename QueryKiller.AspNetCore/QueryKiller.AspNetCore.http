@@ -1,0 +1,9 @@
+@QueryKiller.AspNetCore_HostAddress = http://localhost:5015
+
+GET {{QueryKiller.AspNetCore_HostAddress}}/
+
+###
+
+GET {{QueryKiller.AspNetCore_HostAddress}}/metrics
+
+###

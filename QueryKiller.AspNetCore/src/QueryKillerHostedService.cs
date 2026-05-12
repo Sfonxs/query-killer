@@ -1,0 +1,72 @@
+using Microsoft.Extensions.Options;
+
+public class QueryKillerHostedService : IHostedService
+{
+    private readonly IServiceProvider _services;
+    private readonly ILogger<QueryKillerHostedService> _logger;
+    private readonly TimeSpan _pollInterval;
+    private Task? _worker;
+    private readonly CancellationTokenSource _cts = new();
+
+    public QueryKillerHostedService(
+        IServiceProvider services,
+        ILogger<QueryKillerHostedService> logger,
+        IOptions<KillerOptions> killerOptions)
+    {
+        _services = services;
+        _logger = logger;
+        var seconds = Math.Max(1, killerOptions.Value.PollIntervalSeconds);
+        _pollInterval = TimeSpan.FromSeconds(seconds);
+    }
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        _logger.LogInformation("Starting query-killer hosted service with poll interval {Interval}.", _pollInterval);
+        _worker = Task.Run(() => RunLoopAsync(_cts.Token), _cts.Token);
+        return Task.CompletedTask;
+    }
+
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        _logger.LogInformation("Stopping query-killer hosted service...");
+        _cts.Cancel();
+        if (_worker != null)
+        {
+            try { await _worker.ConfigureAwait(false); } catch { /* swallow */ }
+        }
+    }
+
+    private async Task RunLoopAsync(CancellationToken stoppingToken)
+    {
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            using (var scope = _services.CreateScope())
+            {
+                var service = scope.ServiceProvider.GetRequiredService<IQueryKillerService>();
+                try
+                {
+                    await service.RunOnceAsync(stoppingToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Unhandled exception in query-killer iteration. Will retry.");
+                }
+            }
+
+            try
+            {
+                await Task.Delay(_pollInterval, stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+
+        _logger.LogInformation("query-killer hosted service loop has stopped.");
+    }
+}
