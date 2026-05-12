@@ -34,6 +34,18 @@ public class QueryKillerHostedService : IHostedService
         {
             try { await _worker.ConfigureAwait(false); } catch { /* swallow */ }
         }
+
+        // Close the SingleStore connection eagerly so the disconnect is observed before the host
+        // disposes the singleton. Resolved from the root provider since this is a singleton.
+        try
+        {
+            var client = _services.GetRequiredService<ISingleStoreClient>();
+            await client.CloseAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Error while closing SingleStore client during shutdown.");
+        }
     }
 
     private async Task RunLoopAsync(CancellationToken stoppingToken)

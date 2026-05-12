@@ -26,4 +26,6 @@ internal sealed class FakeSingleStoreClient : ISingleStoreClient
         }
         Killed.Add(processId);
     }
+
+    public Task CloseAsync() => Task.CompletedTask;
 }
