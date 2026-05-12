@@ -9,8 +9,9 @@ services:
       - SingleStore__Host=singlestore
       - SingleStore__Port=3306
       - SingleStore__User=root
-      - SingleStore__Password=changeme
-      - SingleStore__SslMode=Preferred
+      - SingleStore__Password=root
+      - SingleStore__SslMode=None
+      - SingleStore__AllowPublicKeyRetrieval=true
       - SingleStore__ConnectTimeoutSeconds=10
       - SingleStore__CommandTimeoutSeconds=10
       - Killer__PollIntervalSeconds=5
@@ -25,18 +26,17 @@ services:
     depends_on:
       - singlestore
   singlestore:
-    # The official SingleStore dev image. Requires a free dev license:
-    # https://www.singlestore.com/cloud-trial/
     image: ghcr.io/singlestore-labs/singlestoredb-dev:latest
+    platform: linux/amd64
     container_name: singlestore
-    restart: always
     hostname: singlestore
+    restart: always
     environment:
-      - ROOT_PASSWORD=changeme
-      - SINGLESTORE_LICENSE=${SINGLESTORE_LICENSE:-}
+      ROOT_PASSWORD: root
     ports:
       - '3306:3306'
       - '8080:8080'
+      - '9000:9000'
     networks:
       - query-killer
 networks:

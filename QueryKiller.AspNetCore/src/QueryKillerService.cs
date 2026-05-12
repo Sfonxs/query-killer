@@ -3,10 +3,17 @@ using Microsoft.Extensions.Options;
 
 internal sealed class QueryKillerService : IQueryKillerService
 {
+    // Throttle DB-connection error logs so a sustained outage produces at most one log entry every 1 minutes
+    // (instead of one per poll). The metric query_killer_db_connection_errors_total still ticks every poll.
+    private static readonly TimeSpan ConnectionErrorLogCooldown = TimeSpan.FromMinutes(1);
+
     private readonly ILogger<QueryKillerService> _logger;
     private readonly ISingleStoreClient _client;
     private readonly KillerOptions _options;
     private readonly QueryKillerMetrics _metrics;
+
+    private DateTime? _lastConnectionErrorLogUtc;
+    private int _consecutiveConnectionFailures;
 
     public QueryKillerService(
         ILogger<QueryKillerService> logger,
@@ -40,8 +47,27 @@ internal sealed class QueryKillerService : IQueryKillerService
             _metrics.DbConnectionErrors.Inc();
             _metrics.Polls.WithLabels("error").Inc();
             _metrics.PollDurationSeconds.Observe(stopwatch.Elapsed.TotalSeconds);
-            _logger.LogError(ex, "Failed to fetch SHOW PROCESSLIST from SingleStore.");
+
+            _consecutiveConnectionFailures++;
+            var now = DateTime.UtcNow;
+            if (_lastConnectionErrorLogUtc is null || now - _lastConnectionErrorLogUtc.Value >= ConnectionErrorLogCooldown)
+            {
+                _logger.LogError(
+                    ex,
+                    "Failed to fetch SHOW PROCESSLIST from SingleStore (consecutive failures: {ConsecutiveFailures}). Suppressing further error logs for {Cooldown}.",
+                    _consecutiveConnectionFailures, ConnectionErrorLogCooldown);
+                _lastConnectionErrorLogUtc = now;
+            }
             return;
+        }
+
+        if (_consecutiveConnectionFailures > 0)
+        {
+            _logger.LogInformation(
+                "SingleStore connection recovered after {ConsecutiveFailures} consecutive failures.",
+                _consecutiveConnectionFailures);
+            _consecutiveConnectionFailures = 0;
+            _lastConnectionErrorLogUtc = null;
         }
 
         _metrics.ProcessListSize.Set(entries.Count);

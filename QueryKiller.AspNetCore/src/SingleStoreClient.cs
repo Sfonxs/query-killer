@@ -1,6 +1,6 @@
 using System.Data;
 using Microsoft.Extensions.Options;
-using MySqlConnector;
+using SingleStoreConnector;
 
 internal sealed class SingleStoreClient : ISingleStoreClient, IAsyncDisposable
 {
@@ -10,7 +10,7 @@ internal sealed class SingleStoreClient : ISingleStoreClient, IAsyncDisposable
     private readonly ILogger<SingleStoreClient> _logger;
     private readonly SingleStoreOptions _options;
     private readonly SemaphoreSlim _connectionLock = new(1, 1);
-    private MySqlConnection? _connection;
+    private SingleStoreConnection? _connection;
     private long? _ownConnectionId;
 
     public SingleStoreClient(ILogger<SingleStoreClient> logger, IOptions<SingleStoreOptions> options)
@@ -21,7 +21,7 @@ internal sealed class SingleStoreClient : ISingleStoreClient, IAsyncDisposable
 
     private string BuildConnectionString()
     {
-        var builder = new MySqlConnectionStringBuilder
+        var builder = new SingleStoreConnectionStringBuilder
         {
             Server = _options.Host,
             Port = (uint)_options.Port,
@@ -38,7 +38,7 @@ internal sealed class SingleStoreClient : ISingleStoreClient, IAsyncDisposable
             builder.Database = _options.Database;
         }
 
-        if (Enum.TryParse<MySqlSslMode>(_options.SslMode, ignoreCase: true, out var sslMode))
+        if (Enum.TryParse<SingleStoreSslMode>(_options.SslMode, ignoreCase: true, out var sslMode))
         {
             builder.SslMode = sslMode;
         }
@@ -46,7 +46,7 @@ internal sealed class SingleStoreClient : ISingleStoreClient, IAsyncDisposable
         return builder.ConnectionString;
     }
 
-    private async Task<MySqlConnection> GetOrCreateConnectionAsync(CancellationToken cancellationToken)
+    private async Task<SingleStoreConnection> GetOrCreateConnectionAsync(CancellationToken cancellationToken)
     {
         await _connectionLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -63,7 +63,7 @@ internal sealed class SingleStoreClient : ISingleStoreClient, IAsyncDisposable
                 _ownConnectionId = null;
             }
 
-            var connection = new MySqlConnection(BuildConnectionString());
+            var connection = new SingleStoreConnection(BuildConnectionString());
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
             await using (var idCommand = connection.CreateCommand())
@@ -137,7 +137,7 @@ internal sealed class SingleStoreClient : ISingleStoreClient, IAsyncDisposable
         {
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (MySqlException ex) when (ex.Number == UnknownThreadIdErrorCode)
+        catch (SingleStoreException ex) when (ex.Number == UnknownThreadIdErrorCode)
         {
             // The query already finished. Treat as a non-fatal race.
             _logger.LogDebug("KILL QUERY {ProcessId} reported unknown thread id (already gone).", processId);

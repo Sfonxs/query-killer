@@ -12,7 +12,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v3
         with:
           dotnet-version: 9.0.x
 
@@ -22,11 +22,17 @@ jobs:
       - name: Build Solution
         run: dotnet build --no-restore --configuration Release
 
-      # Integration tests boot a MySQL container via Testcontainers,
-      # which works because SingleStore is wire-compatible with MySQL
-      # and our app uses MySqlConnector (with first-class SingleStore support).
+      # Boot the SingleStore dev container before tests so the fixture
+      # can reuse it (no Testcontainers / no per-test container churn).
+      - name: Start SingleStore
+        run: docker compose up -d singlestore
+
       - name: Run Tests
         run: dotnet test --no-build --configuration Release --logger "trx;LogFileName=TestResults/test-results.trx"
+
+      - name: SingleStore Logs (on failure)
+        if: failure()
+        run: docker compose logs singlestore
 
       - name: Upload Test Results
         uses: actions/upload-artifact@v4

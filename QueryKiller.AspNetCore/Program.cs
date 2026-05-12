@@ -16,7 +16,7 @@ builder.Services.AddSingleton(provider =>
 builder.Services.AddSingleton<QueryKillerMetrics>();
 
 builder.Services.AddSingleton<ISingleStoreClient, SingleStoreClient>();
-builder.Services.AddScoped<IQueryKillerService, QueryKillerService>();
+builder.Services.AddSingleton<IQueryKillerService, QueryKillerService>();
 builder.Services.AddSingleton<IHostedService, QueryKillerHostedService>();
 
 var app = builder.Build();

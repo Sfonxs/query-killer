@@ -41,7 +41,7 @@ This service fills that gap. Configure it once with a map of `username -> timeou
    ```
 4. Metrics are exposed at `http://localhost:9092/metrics`.
 
-> The bundled `singlestore` service uses the official `ghcr.io/singlestore-labs/singlestoredb-dev` dev image and requires a free `SINGLESTORE_LICENSE`. If you already have a SingleStore cluster, simply remove the `singlestore` service from compose and point `SingleStore__Host` at your cluster.
+> The bundled `singlestore` service uses the official `ghcr.io/singlestore-labs/singlestoredb-dev` dev image, which runs in trial mode out of the box (no license key required). The `platform: linux/amd64` pin keeps it portable to Apple Silicon hosts. If you already have a SingleStore cluster, simply remove the `singlestore` service from compose and point `SingleStore__Host` at your cluster.
 
 ### Running in Production
 
@@ -143,20 +143,35 @@ warn: QueryKillerService[0]
 
 ## Notes on the SingleStore connector
 
-The service uses [`MySqlConnector`](https://mysqlconnector.net/), the high-performance async ADO.NET driver. SingleStore is wire-compatible with the MySQL protocol, and SingleStore themselves contributed the SingleStore-specific bits to MySqlConnector via [PR #968](https://github.com/mysql-net/MySqlConnector/pull/968). Using MySqlConnector lets us run integration tests against a stock MySQL container while keeping full SingleStore production support. If you prefer the dedicated [`SingleStoreConnector`](https://www.nuget.org/packages/SingleStoreConnector) fork instead, the DB-touching code is isolated in [`QueryKiller.AspNetCore/src/SingleStoreClient.cs`](./QueryKiller.AspNetCore/src/SingleStoreClient.cs) and only relies on standard ADO.NET surface, so swapping is straightforward.
+The service uses [`SingleStoreConnector`](https://www.nuget.org/packages/SingleStoreConnector) — the official async ADO.NET provider for SingleStore (a SingleStore-maintained fork of `MySqlConnector`, MIT-licensed). All DB-touching code is isolated in [`QueryKiller.AspNetCore/src/SingleStoreClient.cs`](./QueryKiller.AspNetCore/src/SingleStoreClient.cs).
 
 ## Testing
 
+The integration tests reuse the `singlestore` service from this repo's [`docker-compose.yml`](./docker-compose.yml) — the SingleStore dev image is heavy, so we never tear it down between runs.
+
 ```sh
+docker compose up -d singlestore   # one-time, then leave it running
 dotnet test
 ```
 
-The test suite contains:
+If a container named `singlestore` is already running, the test fixture connects to its mapped port automatically. If not, it shells out to `docker compose up -d singlestore` for you on first run.
 
-- **Unit tests** for `SqlStatementClassifier` (comment stripping, prefix matching, case-insensitivity) and `QueryKillerService` (decision rules, dry-run, kill failures, metrics) using a fake `ISingleStoreClient`.
-- **Integration tests** that boot a MySQL container via [Testcontainers](https://dotnet.testcontainers.org/) and exercise the full pipeline end-to-end: a long-running `SELECT SLEEP(...)` from a configured user is killed, an unconfigured user's query is left alone, and `DryRun` is verified to log+meter without issuing the kill.
+Override the endpoint via env vars when needed:
 
-Tests require a working Docker daemon for the integration tests.
+```sh
+SINGLESTORE_TEST_HOST=localhost \
+SINGLESTORE_TEST_PORT=25602 \
+SINGLESTORE_TEST_USER=root \
+SINGLESTORE_TEST_PASS=root \
+dotnet test
+```
+
+The suite contains:
+
+- **Unit tests** for `SqlStatementClassifier` (comment stripping, prefix matching, case-insensitivity) and `QueryKillerService` (decision rules, dry-run, kill failures, throttled error logging, metrics) using a fake `ISingleStoreClient`.
+- **Integration tests** that exercise the full pipeline end-to-end against a real SingleStore: a long-running `SELECT SLEEP(...)` from a configured user is killed, an unconfigured user's query is left alone, and `DryRun` is verified to log+meter without issuing the kill.
+
+No SingleStore license key is required — the dev container runs in trial mode automatically.
 
 ## Contributing
 
