@@ -105,6 +105,23 @@ public class QueryKillerServiceTests
         Assert.Equal(new[] { 42L }, client.Killed.ToArray());
     }
 
+    [Theory]
+    [InlineData(59, false)]
+    [InlineData(60, true)]
+    public async Task Timeout_Is_Exact_To_The_Second(long time, bool killed)
+    {
+        var (service, client, _, _) = Build(new KillerOptions
+        {
+            UserTimeouts = new Dictionary<string, int> { { "alice", 60 } }
+        });
+
+        client.Processlist.Add(MakeEntry(42, "alice", time: time));
+
+        await service.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(killed ? [42L] : [], client.Killed);
+    }
+
     [Fact]
     public async Task Self_Connection_Is_Never_Killed()
     {

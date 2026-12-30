@@ -24,6 +24,24 @@ public class SingleStoreClientTests
         // On by default since SingleStoreConnector 1.4: one more SET SESSION statement on every connect.
         Assert.False(connectionString.EnableExtendedDataTypes);
         Assert.False(connectionString.Pooling);
+        // On by default: a second connection to kill our own command when it times out.
+        Assert.Equal(-1, connectionString.CancellationTimeout);
+        Assert.Equal(30u, connectionString.Keepalive);
+    }
+
+    [Theory]
+    [InlineData("None", SingleStoreSslMode.None)]
+    [InlineData("Preferred", SingleStoreSslMode.Preferred)]
+    [InlineData("Required", SingleStoreSslMode.Required)]
+    [InlineData("VerifyCA", SingleStoreSslMode.VerifyCA)]
+    [InlineData("verifyca", SingleStoreSslMode.VerifyCA)]
+    [InlineData("VerifyFull", SingleStoreSslMode.VerifyFull)]
+    public async Task Connection_String_Keeps_The_Configured_Ssl_Mode(string configured, SingleStoreSslMode expected)
+    {
+        await using var client = new SingleStoreClient(
+            NullLogger<SingleStoreClient>.Instance, Options.Create(new SingleStoreOptions { SslMode = configured }));
+
+        Assert.Equal(expected, new SingleStoreConnectionStringBuilder(client.BuildConnectionString()).SslMode);
     }
 
     [Fact]

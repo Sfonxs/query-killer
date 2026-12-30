@@ -25,7 +25,7 @@ This service fills that gap. Configure it once with a map of `username -> timeou
 ### Prerequisites
 
 - Docker & Docker Compose (or any container runtime)
-- A reachable SingleStore (or MySQL) cluster
+- A reachable SingleStore cluster (MariaDB works too, MySQL 8.4 doesn't: the connector can't log in to it)
 
 ### Running Locally
 
@@ -195,7 +195,7 @@ dotnet test
 The suite contains:
 
 - **Unit tests** for `SqlStatementClassifier` (comment stripping, prefix matching, case-insensitivity) and `QueryKillerService` (decision rules, dry-run, kill failures, throttled error logging, metrics) using a fake `ISingleStoreClient`.
-- **Outage tests** that put a proxy between the killer and the database: a lost or hanging connection is metered, logged once and recovered from.
+- **Outage tests** that put a proxy between the killer and the database: a lost connection, or a server that hangs (after the TLS handshake too), is a failed poll that is metered, logged at most once a minute and recovered from, and never holds up a shutdown.
 - **Integration tests** that exercise the full pipeline end-to-end against a real SingleStore: a long-running `SELECT SLEEP(...)` from a configured user is killed, an unconfigured user's query is left alone, and `DryRun` is verified to log+meter without issuing the kill.
 
 No SingleStore license key is required — the dev container runs in trial mode automatically.
@@ -207,7 +207,7 @@ docker compose up -d mariadb
 SINGLESTORE_TEST_HOST=127.0.0.1 SINGLESTORE_TEST_PORT=3306 dotnet test
 ```
 
-The smoke test runs a built image the way production does, next to a real database: it checks that a long query is killed, that an unlisted user's isn't, and that the container stops cleanly:
+The smoke test runs a built image the way production does, next to a real database: it checks that a long query is killed, that an unlisted user's isn't, and that the container stops cleanly. Against SingleStore it repeats the kill over TLS with `SslMode=VerifyCA`, and checks that a server with a certificate from another CA is refused:
 
 ```sh
 docker build -t query-killer:test .
