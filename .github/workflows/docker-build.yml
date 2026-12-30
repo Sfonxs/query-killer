@@ -10,31 +10,44 @@ on:
 
 permissions:
   contents: read
+  packages: write
 
-# One at a time, so two runs can't both find a version free.
 concurrency:
   group: docker-build
+
+env:
+  IMAGE: ghcr.io/sfonxs/query-killer
+  VERSION: ${{ inputs.version }}
 
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-
-    permissions:
-      contents: read
-      packages: write
-
-    env:
-      IMAGE: ghcr.io/sfonxs/query-killer
-      VERSION: ${{ inputs.version }}
+    timeout-minutes: 20
 
     steps:
-      - name: Check Version Format
+      - name: Validate Version
         run: |
           if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$ ]]; then
-            echo "::error::The version must look like 1.2.3 or 1.2.3-rc.1"
+            echo "::error::The version must look like 1.2.3 or 1.2.3-rc.1."
             exit 1
           fi
+
+      - name: Refuse a Version That Exists
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          repository=${IMAGE#ghcr.io/}
+          token=$(curl -fsS -u "$REGISTRY_USER:$REGISTRY_TOKEN" "https://ghcr.io/token?service=ghcr.io&scope=repository:$repository:pull" | jq -r .token)
+          status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $token" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+            "https://ghcr.io/v2/$repository/manifests/$VERSION")
+          case "$status" in
+            404) echo "$VERSION doesn't exist yet." ;;
+            200) echo "::error::$IMAGE:$VERSION already exists, publish a new version."; exit 1 ;;
+            *) echo "::error::Can't tell whether $IMAGE:$VERSION exists: the registry answered $status."; exit 1 ;;
+          esac
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -49,41 +62,29 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Check Version Is New
-        run: |
-          if output=$(docker buildx imagetools inspect "$IMAGE:$VERSION" 2>&1); then
-            echo "::error::$IMAGE:$VERSION already exists. Published versions never change: pick a new one."
-            exit 1
-          elif ! grep -qi 'not found' <<<"$output"; then
-            echo "::error::Could not check whether $IMAGE:$VERSION exists"
-            echo "$output"
-            exit 1
-          fi
-
-      # No QEMU: the Dockerfile cross-compiles.
-      - name: Build & Push Multi-Arch
+      - name: Build & Push Multi-Arch  # The Dockerfile cross-compiles, so this needs no emulation
         id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
           push: true
+          tags: ${{ env.IMAGE }}:${{ inputs.version }}
 
-      - name: Check Platforms
+      - name: Verify Published Image
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          platforms=$(docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" \
-            | jq -r '.manifests[].platform | "\(.os)/\(.architecture)"' | grep -v '^unknown/unknown$' | sort)
-          echo "$platforms"
-          if [ "$platforms" != $'linux/amd64\nlinux/arm64' ]; then
-            echo "::error::Expected exactly one linux/amd64 and one linux/arm64 image"
+          index=$(docker buildx imagetools inspect --raw "$IMAGE@$DIGEST")
+          # Attestations are in the index too, with platform unknown/unknown
+          platforms=$(jq -r '[.manifests[].platform | "\(.os)/\(.architecture)" | select(. != "unknown/unknown")] | sort | join(" ")' <<<"$index")
+          if [ "$platforms" != "linux/amd64 linux/arm64" ]; then
+            echo "::error::Expected one linux/amd64 and one linux/arm64 image, found: $platforms"
             exit 1
           fi
 
       - name: Move latest
-        if: github.ref == 'refs/heads/main' && !contains(inputs.version, '-')
+        if: github.ref == 'refs/heads/main' && !contains(inputs.version, '-rc.')
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
@@ -93,7 +94,7 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           {
-            echo "Published \`$IMAGE:$VERSION\` for linux/amd64 and linux/arm64. Pin it by its index digest:"
+            echo "Published \`$IMAGE:$VERSION\`. Pin it by its index digest:"
             echo
             echo '```'
             echo "$IMAGE:$VERSION@$DIGEST"

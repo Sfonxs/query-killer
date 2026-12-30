@@ -11,21 +11,16 @@ permissions:
 
 jobs:
   build-and-test:
-    name: Build and test (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: amd64
-            runner: ubuntu-latest
+          - runner: ubuntu-latest  # amd64
             database: singlestore
-          # The SingleStore dev image is amd64 only, so MariaDB stands in for it.
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+          - runner: ubuntu-24.04-arm  # arm64: the SingleStore dev image is amd64 only, so MariaDB stands in for it
             database: mariadb
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
 
     env:
       DATABASE: ${{ matrix.database }}
@@ -37,7 +32,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 10.0.x
+          global-json-file: global.json
 
       - name: Restore Dependencies
         run: dotnet restore
@@ -64,11 +59,11 @@ jobs:
         uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: Test Results (${{ matrix.arch }})
+          name: Test Results ${{ matrix.runner }}
           path: "**/TestResults/*.trx"
 
-      - name: Build Image
-        run: docker build -t query-killer:test .
+      - name: Build Docker Image
+        run: docker build --tag query-killer:test .
 
-      - name: Smoke Test Image
+      - name: Smoke Test Docker Image
         run: DB_SERVICE="$DATABASE" scripts/smoke-test.sh query-killer:test

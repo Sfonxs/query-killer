@@ -7,14 +7,14 @@ WORKDIR /source
 COPY global.json ./
 COPY QueryKiller.AspNetCore/QueryKiller.AspNetCore.csproj ./QueryKiller.AspNetCore/
 
-RUN dotnet restore ./QueryKiller.AspNetCore/QueryKiller.AspNetCore.csproj -a $TARGETARCH
+RUN dotnet restore ./QueryKiller.AspNetCore/QueryKiller.AspNetCore.csproj -a "$TARGETARCH"
 
 COPY QueryKiller.AspNetCore/ ./QueryKiller.AspNetCore/
 
 RUN dotnet publish \
     ./QueryKiller.AspNetCore/QueryKiller.AspNetCore.csproj \
     -c Release \
-    -a $TARGETARCH \
+    -a "$TARGETARCH" \
     --no-restore \
     -o /app
 
