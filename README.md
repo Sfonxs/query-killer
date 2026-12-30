@@ -50,7 +50,7 @@ Pin a published version (see [Releasing](#releasing)), preferably with its diges
 ```yaml
 services:
   query-killer:
-    image: ghcr.io/sfonxs/query-killer:1.0.0
+    image: ghcr.io/sfonxs/query-killer:2.0.0
     restart: always
     environment:
       - SingleStore__Host=db.internal
@@ -214,11 +214,11 @@ docker build -t query-killer:test .
 scripts/smoke-test.sh query-killer:test
 ```
 
-The **Tests** workflow runs all of this on amd64 and ARM64, for every pull request and push to `main`.
+The **Tests** workflow runs all of this on amd64 and ARM64, for every pull request and push to `master`.
 
 ## Releasing
 
-Run the **Build and Publish Docker Image** workflow with a version, `X.Y.Z` or `X.Y.Z-rc.N`. It publishes `ghcr.io/sfonxs/query-killer:<version>` for linux/amd64 and linux/arm64 and shows its digest in the job summary. A published version is never overwritten. `latest` only moves for a version without `-rc`, run from `main`.
+Run the **Build and Publish Docker Image** workflow with a version, `X.Y.Z` or `X.Y.Z-rc.N`. It publishes `ghcr.io/sfonxs/query-killer:<version>` for linux/amd64 and linux/arm64 and shows its digest in the job summary. A published version is never overwritten. `latest` only moves for a version without `-rc`, run from `master`.
 
 ## Contributing
 
