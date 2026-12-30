@@ -46,6 +46,9 @@ internal sealed class FakeTlsSingleStore : IAsyncDisposable
     /// <summary>Where connections stop getting answers. Takes effect on the next request that gets there.</summary>
     public volatile Stall StallAt;
 
+    /// <summary>How long every answer after the TLS handshake takes.</summary>
+    public TimeSpan AnswerDelay { get; init; }
+
     /// <summary>Released every time a connection gets stuck at the stall.</summary>
     public SemaphoreSlim Stalled { get; } = new(0);
 
@@ -112,6 +115,7 @@ internal sealed class FakeTlsSingleStore : IAsyncDisposable
     private async Task ServeAsync(PacketStream stream, int connectionId)
     {
         await stream.ReadAsync(_stopping.Token);
+        await Task.Delay(AnswerDelay, _stopping.Token);
         await AnswerAsync(Stall.Login, stream, [Ok]);
 
         while (true)
@@ -119,6 +123,7 @@ internal sealed class FakeTlsSingleStore : IAsyncDisposable
             stream.Sequence = 0;
             var request = await stream.ReadAsync(_stopping.Token);
             if (request[0] == 1) return; // quit
+            await Task.Delay(AnswerDelay, _stopping.Token);
 
             var sql = Encoding.UTF8.GetString(request.AsSpan(1));
             if (sql.Contains("@@memsql_version"))
@@ -151,7 +156,7 @@ internal sealed class FakeTlsSingleStore : IAsyncDisposable
         {
             Stalled.Release();
             // Notice it when the client closes the connection meanwhile, as a server's socket would.
-            var clientLeft = stream.ReadAsync(_stopping.Token);
+            var clientLeft = stream.ReadAheadAsync(_stopping.Token);
             await await Task.WhenAny(stallOver, clientLeft).WaitAsync(_stopping.Token);
         }
         foreach (var packet in packets) await stream.WriteAsync(packet);
@@ -204,14 +209,26 @@ internal sealed class FakeTlsSingleStore : IAsyncDisposable
     {
         public byte Sequence { get; set; }
 
+        private Task<(byte Sequence, byte[] Payload)>? _ahead;
+
+        public Task ReadAheadAsync(CancellationToken cancellationToken) => _ahead ??= ReadPacketAsync(cancellationToken);
+
         public async Task<byte[]> ReadAsync(CancellationToken cancellationToken)
+        {
+            var read = _ahead ?? ReadPacketAsync(cancellationToken);
+            _ahead = null;
+            var (sequence, payload) = await read;
+            Sequence = (byte)(sequence + 1);
+            return payload;
+        }
+
+        private async Task<(byte, byte[])> ReadPacketAsync(CancellationToken cancellationToken)
         {
             var header = new byte[4];
             await stream.ReadExactlyAsync(header, cancellationToken);
-            Sequence = (byte)(header[3] + 1);
             var payload = new byte[header[0] | header[1] << 8 | header[2] << 16];
             await stream.ReadExactlyAsync(payload, cancellationToken);
-            return payload;
+            return (header[3], payload);
         }
 
         public async Task WriteAsync(byte[] payload)

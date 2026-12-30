@@ -22,18 +22,20 @@ internal sealed class SingleStoreClient : ISingleStoreClient, IAsyncDisposable
     private long _lastConnectTimestamp;
     private bool _disposed;
 
-    // Limit for a whole connect, the CONNECTION_ID lookup included. The connector's own ConnectionTimeout normally
-    // ends it first, but doesn't apply any more once TLS is up: a server that hangs then would block us for ever.
+    // Limit for a whole connect, the CONNECTION_ID lookup included. The connector's own ConnectionTimeout doesn't apply
+    // any more once TLS is up: a server that hangs then would block us for ever. After TLS a connect needs four answers
+    // (login, SET NAMES, server details, CONNECTION_ID). Each may take as long as a command, so that a server that is
+    // slow but works, when long queries most need killing, doesn't make us start over for ever.
     internal TimeSpan ConnectDeadline { get; init; }
 
     // With MaxHangingConnects open, only try a new one this often.
-    internal TimeSpan HangingConnectRetryInterval { get; init; } = TimeSpan.FromMinutes(5);
+    internal TimeSpan HangingConnectRetryInterval { get; init; } = TimeSpan.FromMinutes(1);
 
     public SingleStoreClient(ILogger<SingleStoreClient> logger, IOptions<SingleStoreOptions> options)
     {
         _logger = logger;
         _options = options.Value;
-        ConnectDeadline = TimeSpan.FromSeconds(_options.ConnectTimeoutSeconds + 1L);
+        ConnectDeadline = TimeSpan.FromSeconds(_options.ConnectTimeoutSeconds + 4L * _options.CommandTimeoutSeconds);
     }
 
     internal string BuildConnectionString()
@@ -54,7 +56,8 @@ internal sealed class SingleStoreClient : ISingleStoreClient, IAsyncDisposable
             // Close the socket when a command times out. By default the connector first opens a second connection to
             // send KILL QUERY for it, which has no time limit over TLS and is of no use: we drop the connection anyway.
             CancellationTimeout = -1,
-            // Notice within a minute that the server's host is gone, so a connect that hangs on it ends too.
+            // Notice that the server's host is gone, so a connect that hangs on it ends too: within a minute on an idle
+            // connection, after TCP's own limit of roughly 15 minutes when something we sent wasn't acknowledged.
             Keepalive = 30,
         };
 

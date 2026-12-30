@@ -8,8 +8,8 @@ using Prometheus;
 /// <summary>A server that hangs after the TLS handshake, which the connector's own connect timeout doesn't cover.</summary>
 public class HangingDatabaseTests
 {
-    // Everything below takes 1 to 3 seconds; this only ends a test that would hang.
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(8);
+    // Everything below takes at most 5 seconds; this only ends a test that would hang.
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(15);
 
     [Theory]
     [InlineData(Stall.Login)]
@@ -65,6 +65,20 @@ public class HangingDatabaseTests
         Assert.InRange(stopwatch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(3));
         Assert.Contains(logger.Entries, e => e.Message == "query-killer hosted service loop has stopped.");
         Assert.DoesNotContain(logger.Entries, e => e.Level >= LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task Slow_Server_Gets_The_Time_Of_A_Command_For_Every_Answer_Of_The_Connect()
+    {
+        // Four answers of 1 second: longer than the connect timeout, but each within the command timeout.
+        await using var server = new FakeTlsSingleStore { AnswerDelay = TimeSpan.FromSeconds(1) };
+        await using var client = NewClient(server, timeoutSeconds: 2);
+        var (service, metrics) = NewService(client, NullLogger<QueryKillerService>.Instance);
+
+        await service.RunOnceAsync(TestContext.Current.CancellationToken).WaitAsync(Patience, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, metrics.Polls.WithLabels("success").Value);
+        Assert.Equal(1, server.AcceptedConnections);
     }
 
     [Fact]
