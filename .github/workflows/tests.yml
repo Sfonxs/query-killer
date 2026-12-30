@@ -1,20 +1,38 @@
 name: Tests
 
 on:
+  pull_request:
+  push:
+    branches: [master]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest  # amd64
+            database: singlestore
+          - runner: ubuntu-24.04-arm  # arm64: the SingleStore dev image is amd64 only, so MariaDB stands in for it
+            database: mariadb
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+
+    env:
+      DATABASE: ${{ matrix.database }}
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v3
+        uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 9.0.x
+          global-json-file: global.json
 
       - name: Restore Dependencies
         run: dotnet restore
@@ -22,21 +40,30 @@ jobs:
       - name: Build Solution
         run: dotnet build --no-restore --configuration Release
 
-      # Boot the SingleStore dev container before tests so the fixture
-      # can reuse it (no Testcontainers / no per-test container churn).
-      - name: Start SingleStore
-        run: docker compose up -d singlestore
+      # Boot the database before the tests so the fixture can reuse it
+      # (no Testcontainers / no per-test container churn).
+      - name: Start Database
+        run: docker compose up -d "$DATABASE"
 
       - name: Run Tests
+        env:
+          SINGLESTORE_TEST_HOST: 127.0.0.1
+          SINGLESTORE_TEST_PORT: '3306'
         run: dotnet test --no-build --configuration Release --logger "trx;LogFileName=TestResults/test-results.trx"
 
-      - name: SingleStore Logs (on failure)
+      - name: Database Logs (on failure)
         if: failure()
-        run: docker compose logs singlestore
+        run: docker compose logs "$DATABASE"
 
       - name: Upload Test Results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: Test Results
+          name: Test Results ${{ matrix.runner }}
           path: "**/TestResults/*.trx"
+
+      - name: Build Docker Image
+        run: docker build --tag query-killer:test .
+
+      - name: Smoke Test Docker Image
+        run: DB_SERVICE="$DATABASE" scripts/smoke-test.sh query-killer:test

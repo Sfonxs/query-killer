@@ -39,6 +39,15 @@ services:
       - '9000:9000'
     networks:
       - query-killer
+  # Stands in for SingleStore where its dev image doesn't run (linux/arm64): the tests and the smoke test only need
+  # SHOW PROCESSLIST and KILL QUERY. Start it by name: docker compose up -d mariadb
+  mariadb:
+    image: mariadb:11.8.10
+    profiles: [arm64]
+    environment:
+      MARIADB_ROOT_PASSWORD: root
+    ports:
+      - '3306:3306'
 networks:
   query-killer:
     name: query-killer

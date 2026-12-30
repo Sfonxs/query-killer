@@ -2,6 +2,14 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using SingleStoreConnector;
 
+// One fixture for every test class that needs SingleStore, and those classes never run at the same time:
+// they share its users and look at the same process list.
+[CollectionDefinition(Name)]
+public class SingleStoreCollection : ICollectionFixture<SingleStoreTestFixture>
+{
+    public const string Name = "SingleStore";
+}
+
 /// <summary>
 /// Reuses (or boots) the `singlestore` container defined in the project's docker-compose.yml.
 /// Rationale: the SingleStore dev image is multi-GB and slow to initialize, so we never tear it
@@ -31,7 +39,7 @@ public class SingleStoreTestFixture : IAsyncLifetime
     public string AdminUser { get; private set; } = RootUser;
     public string AdminPassword { get; private set; } = RootPassword;
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         ResolveEndpoint();
         await WaitUntilReadyAsync();
@@ -39,7 +47,7 @@ public class SingleStoreTestFixture : IAsyncLifetime
     }
 
     // Heavy image: never tear it down. Subsequent test runs reuse the same container.
-    public Task DisposeAsync() => Task.CompletedTask;
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
     private void ResolveEndpoint()
     {

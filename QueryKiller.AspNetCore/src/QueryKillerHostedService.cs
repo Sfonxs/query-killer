@@ -59,7 +59,7 @@ public class QueryKillerHostedService : IHostedService
                 {
                     await service.RunOnceAsync(stoppingToken).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
                     break;
                 }

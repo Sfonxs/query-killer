@@ -2,7 +2,8 @@ using System.Net;
 using Microsoft.Extensions.DependencyInjection;
 using SingleStoreConnector;
 
-public class ProgramIntegrationTest : IClassFixture<SingleStoreTestFixture>
+[Collection(SingleStoreCollection.Name)]
+public class ProgramIntegrationTest
 {
     private readonly SingleStoreTestFixture _fixture;
 
@@ -23,11 +24,11 @@ public class ProgramIntegrationTest : IClassFixture<SingleStoreTestFixture>
         // Start a long-running query as the victim user; do not await it.
         await using var victimConnection = new SingleStoreConnection(
             _fixture.BuildConnectionString(SingleStoreTestFixture.VictimUser, SingleStoreTestFixture.VictimPassword));
-        await victimConnection.OpenAsync();
+        await victimConnection.OpenAsync(TestContext.Current.CancellationToken);
         await using var sleepCommand = victimConnection.CreateCommand();
         sleepCommand.CommandText = "SELECT SLEEP(30)";
 
-        var sleepTask = sleepCommand.ExecuteScalarAsync();
+        var sleepTask = sleepCommand.ExecuteScalarAsync(TestContext.Current.CancellationToken);
 
         await WaitUntilQueryRunningAsync(SingleStoreTestFixture.VictimUser);
 
@@ -67,11 +68,11 @@ public class ProgramIntegrationTest : IClassFixture<SingleStoreTestFixture>
 
         await using var safeConnection = new SingleStoreConnection(
             _fixture.BuildConnectionString(SingleStoreTestFixture.SafeUser, SingleStoreTestFixture.SafePassword));
-        await safeConnection.OpenAsync();
+        await safeConnection.OpenAsync(TestContext.Current.CancellationToken);
         await using var sleepCommand = safeConnection.CreateCommand();
         sleepCommand.CommandText = "SELECT SLEEP(3)";
 
-        var sleepTask = sleepCommand.ExecuteScalarAsync();
+        var sleepTask = sleepCommand.ExecuteScalarAsync(TestContext.Current.CancellationToken);
 
         await WaitUntilQueryRunningAsync(SingleStoreTestFixture.SafeUser);
 
@@ -80,6 +81,34 @@ public class ProgramIntegrationTest : IClassFixture<SingleStoreTestFixture>
         var sleepResult = await AwaitWithTimeoutAsync(sleepTask, TimeSpan.FromSeconds(10));
         // SLEEP() returns 0 on normal completion (not interrupted).
         Assert.Equal(0, Convert.ToInt32(sleepResult));
+    }
+
+    [Fact]
+    public async Task User_That_Differs_Only_In_Case_Is_Not_Killed()
+    {
+        await using var factory = NewFactory(dryRun: false, userTimeouts: new()
+        {
+            { SingleStoreTestFixture.VictimUser.ToUpperInvariant(), 1 },
+        });
+        var client = factory.CreateClient();
+
+        await using var victimConnection = new SingleStoreConnection(
+            _fixture.BuildConnectionString(SingleStoreTestFixture.VictimUser, SingleStoreTestFixture.VictimPassword));
+        await victimConnection.OpenAsync(TestContext.Current.CancellationToken);
+        await using var sleepCommand = victimConnection.CreateCommand();
+        sleepCommand.CommandText = "SELECT SLEEP(3)";
+
+        var sleepTask = sleepCommand.ExecuteScalarAsync(TestContext.Current.CancellationToken);
+
+        await WaitUntilQueryRunningAsync(SingleStoreTestFixture.VictimUser);
+
+        await RunOnceAsync(factory);
+
+        var sleepResult = await AwaitWithTimeoutAsync(sleepTask, TimeSpan.FromSeconds(10));
+        Assert.Equal(0, Convert.ToInt32(sleepResult));
+
+        var metrics = await GetMetricsAsync(client);
+        Assert.DoesNotContain("query_killer_kills_total{", metrics);
     }
 
     [Fact]
@@ -93,11 +122,11 @@ public class ProgramIntegrationTest : IClassFixture<SingleStoreTestFixture>
 
         await using var victimConnection = new SingleStoreConnection(
             _fixture.BuildConnectionString(SingleStoreTestFixture.VictimUser, SingleStoreTestFixture.VictimPassword));
-        await victimConnection.OpenAsync();
+        await victimConnection.OpenAsync(TestContext.Current.CancellationToken);
         await using var sleepCommand = victimConnection.CreateCommand();
         sleepCommand.CommandText = "SELECT SLEEP(3)";
 
-        var sleepTask = sleepCommand.ExecuteScalarAsync();
+        var sleepTask = sleepCommand.ExecuteScalarAsync(TestContext.Current.CancellationToken);
 
         await WaitUntilQueryRunningAsync(SingleStoreTestFixture.VictimUser);
 
@@ -117,9 +146,9 @@ public class ProgramIntegrationTest : IClassFixture<SingleStoreTestFixture>
         await using var factory = NewFactory(dryRun: false, userTimeouts: new());
         var client = factory.CreateClient();
 
-        var response = await client.GetAsync("/");
+        var response = await client.GetAsync("/", TestContext.Current.CancellationToken);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal("ok", await response.Content.ReadAsStringAsync());
+        Assert.Equal("ok", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
     }
 
     private CustomWebApplicationFactory NewFactory(bool dryRun, Dictionary<string, int> userTimeouts)
