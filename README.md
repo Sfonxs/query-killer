@@ -45,12 +45,12 @@ This service fills that gap. Configure it once with a map of `username -> timeou
 
 ### Running in Production
 
-Pin the published image and supply secrets via your orchestrator:
+Pin a published version (see [Releasing](#releasing)), preferably with its digest, and supply secrets via your orchestrator:
 
 ```yaml
 services:
   query-killer:
-    image: ghcr.io/sfonxs/query-killer:latest
+    image: ghcr.io/sfonxs/query-killer:1.0.0
     restart: always
     environment:
       - SingleStore__Host=db.internal
@@ -163,13 +163,17 @@ fields @timestamp, LogLevel, Category, Message, Exception
 | sort @timestamp desc
 ```
 
+## Versions
+
+.NET 10 (LTS), on the `mcr.microsoft.com/dotnet/aspnet:10.0-noble` image. [`global.json`](./global.json) sets the SDK. Dependabot proposes updates every week, base images included.
+
 ## Notes on the SingleStore connector
 
 The service uses [`SingleStoreConnector`](https://www.nuget.org/packages/SingleStoreConnector) — the official async ADO.NET provider for SingleStore (a SingleStore-maintained fork of `MySqlConnector`, MIT-licensed). All DB-touching code is isolated in [`QueryKiller.AspNetCore/src/SingleStoreClient.cs`](./QueryKiller.AspNetCore/src/SingleStoreClient.cs).
 
 ## Testing
 
-The integration tests reuse the `singlestore` service from this repo's [`docker-compose.yml`](./docker-compose.yml) — the SingleStore dev image is heavy, so we never tear it down between runs.
+You need the .NET 10 SDK and Docker. The integration tests reuse the `singlestore` service from this repo's [`docker-compose.yml`](./docker-compose.yml) — the SingleStore dev image is heavy, so we never tear it down between runs.
 
 ```sh
 docker compose up -d singlestore   # one-time, then leave it running
@@ -191,9 +195,30 @@ dotnet test
 The suite contains:
 
 - **Unit tests** for `SqlStatementClassifier` (comment stripping, prefix matching, case-insensitivity) and `QueryKillerService` (decision rules, dry-run, kill failures, throttled error logging, metrics) using a fake `ISingleStoreClient`.
+- **Outage tests** that put a proxy between the killer and the database: a lost or hanging connection is metered, logged once and recovered from.
 - **Integration tests** that exercise the full pipeline end-to-end against a real SingleStore: a long-running `SELECT SLEEP(...)` from a configured user is killed, an unconfigured user's query is left alone, and `DryRun` is verified to log+meter without issuing the kill.
 
 No SingleStore license key is required — the dev container runs in trial mode automatically.
+
+The SingleStore dev image is amd64 only. On ARM64 the suite also passes against MariaDB:
+
+```sh
+docker compose up -d mariadb
+SINGLESTORE_TEST_HOST=127.0.0.1 SINGLESTORE_TEST_PORT=3306 dotnet test
+```
+
+The smoke test runs a built image the way production does, next to a real database: it checks that a long query is killed, that an unlisted user's isn't, and that the container stops cleanly:
+
+```sh
+docker build -t query-killer:test .
+scripts/smoke-test.sh query-killer:test
+```
+
+The **Tests** workflow runs all of this on amd64 and ARM64, for every pull request and push to `main`.
+
+## Releasing
+
+Run the **Build and Publish Docker Image** workflow with a version, `X.Y.Z` or `X.Y.Z-rc.N`. It publishes `ghcr.io/sfonxs/query-killer:<version>` for linux/amd64 and linux/arm64 and shows its digest in the job summary. A published version is never overwritten. `latest` only moves for a version without `-rc`, run from `main`.
 
 ## Contributing
 

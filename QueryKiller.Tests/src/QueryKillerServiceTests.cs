@@ -42,6 +42,25 @@ public class QueryKillerServiceTests
     }
 
     [Fact]
+    public async Task User_That_Differs_Only_In_Case_Is_Never_Killed()
+    {
+        var (service, client, registry, _) = Build(new KillerOptions
+        {
+            UserTimeouts = new Dictionary<string, int> { { "alice", 5 } }
+        });
+
+        client.Processlist.Add(MakeEntry(1, "Alice", time: 999));
+        client.Processlist.Add(MakeEntry(2, "ALICE", time: 999));
+
+        await service.RunOnceAsync(CancellationToken.None);
+
+        Assert.Empty(client.Killed);
+        var rendered = await Render(registry);
+        Assert.Contains("query_killer_eligible_queries{user=\"alice\"} 0", rendered);
+        Assert.DoesNotContain("user=\"Alice\"", rendered);
+    }
+
+    [Fact]
     public async Task Sleep_Command_Is_Ignored()
     {
         var (service, client, _, _) = Build(new KillerOptions

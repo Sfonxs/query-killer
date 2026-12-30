@@ -22,7 +22,7 @@ internal sealed class SingleStoreClient : ISingleStoreClient, IAsyncDisposable
         _options = options.Value;
     }
 
-    private string BuildConnectionString()
+    internal string BuildConnectionString()
     {
         var builder = new SingleStoreConnectionStringBuilder
         {
@@ -34,6 +34,9 @@ internal sealed class SingleStoreClient : ISingleStoreClient, IAsyncDisposable
             DefaultCommandTimeout = (uint)_options.CommandTimeoutSeconds,
             AllowPublicKeyRetrieval = _options.AllowPublicKeyRetrieval,
             Pooling = false,
+            // On by default since SingleStoreConnector 1.4, which then runs an extra SET SESSION statement
+            // on every connect. We only read SHOW PROCESSLIST, so we don't need the VECTOR and BSON types.
+            EnableExtendedDataTypes = false,
         };
 
         if (!string.IsNullOrWhiteSpace(_options.Database))

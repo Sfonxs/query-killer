@@ -2,33 +2,100 @@ name: Build and Publish Docker Image
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: Version to publish, X.Y.Z or X.Y.Z-rc.N
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One at a time, so two runs can't both find a version free.
+concurrency:
+  group: docker-build
 
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     permissions:
       contents: read
       packages: write
 
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+    env:
+      IMAGE: ghcr.io/sfonxs/query-killer
+      VERSION: ${{ inputs.version }}
 
-      - name: Set up QEMU (for ARM emulation)
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: all
+    steps:
+      - name: Check Version Format
+        run: |
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$ ]]; then
+            echo "::error::The version must look like 1.2.3 or 1.2.3-rc.1"
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v7
 
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GitHub Container Registry
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build & Push Multi-Arch
+      - name: Check Version Is New
         run: |
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            -t ghcr.io/sfonxs/query-killer:latest \
-            --push .
+          if output=$(docker buildx imagetools inspect "$IMAGE:$VERSION" 2>&1); then
+            echo "::error::$IMAGE:$VERSION already exists. Published versions never change: pick a new one."
+            exit 1
+          elif ! grep -qi 'not found' <<<"$output"; then
+            echo "::error::Could not check whether $IMAGE:$VERSION exists"
+            echo "$output"
+            exit 1
+          fi
+
+      # No QEMU: the Dockerfile cross-compiles.
+      - name: Build & Push Multi-Arch
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          push: true
+
+      - name: Check Platforms
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          platforms=$(docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" \
+            | jq -r '.manifests[].platform | "\(.os)/\(.architecture)"' | grep -v '^unknown/unknown$' | sort)
+          echo "$platforms"
+          if [ "$platforms" != $'linux/amd64\nlinux/arm64' ]; then
+            echo "::error::Expected exactly one linux/amd64 and one linux/arm64 image"
+            exit 1
+          fi
+
+      - name: Move latest
+        if: github.ref == 'refs/heads/main' && !contains(inputs.version, '-')
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+
+      - name: Summary
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          {
+            echo "Published \`$IMAGE:$VERSION\` for linux/amd64 and linux/arm64. Pin it by its index digest:"
+            echo
+            echo '```'
+            echo "$IMAGE:$VERSION@$DIGEST"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
