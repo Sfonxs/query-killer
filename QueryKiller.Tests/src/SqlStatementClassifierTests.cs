@@ -38,6 +38,10 @@ public class SqlStatementClassifierTests
     [InlineData("SELECT id FROM t WHERE id = 1 FOR UPDATE")]
     [InlineData("SELECT id FROM t LOCK IN SHARE MODE")]
     [InlineData("SELECT 1 INTO OUTFILE '/tmp/o'")]
+    [InlineData("SELECT 1 INTO DUMPFILE '/tmp/d'")]
+    [InlineData("SELECT 1 INTO @v")]
+    [InlineData("SELECT 1 AS n INTO t")]
+    [InlineData("SELECT 1 INTO S3 'b/x' CONFIG '{}' CREDENTIALS '{}'")]
     // WITH
     [InlineData("WITH cte AS (SELECT 1) SELECT * FROM cte")]
     [InlineData("with cte as (select 1) select * from cte")]
@@ -47,6 +51,7 @@ public class SqlStatementClassifierTests
     [InlineData("WITH x(a, b) AS (SELECT 1, 2) SELECT a, b FROM x")]
     [InlineData("WITH x AS (WITH z AS (SELECT 1 AS n) SELECT n FROM z) SELECT n FROM x")]
     [InlineData("(WITH x AS (SELECT 1 AS n) SELECT n FROM x)")]
+    [InlineData("WITH x AS (SELECT 1 AS n) SELECT n FROM x INTO OUTFILE '/tmp/w'")]
     [InlineData("((WITH x AS (SELECT 1 AS n) SELECT n FROM x) UNION (SELECT 2))")]
     [InlineData("/* a */ WITH /* b */ x AS (SELECT 1) -- INSERT\n # DELETE\n SELECT n FROM x")]
     [InlineData("WITH x AS (SELECT 1 AS n) SELECT REPLACE('a', 'b', 'c'), INSERT('abc', 1, 1, 'z') FROM x")]
@@ -162,6 +167,7 @@ public class SqlStatementClassifierTests
     [InlineData("WITH x AS (SELECT 1 AS n) VALUES (1)")]
     [InlineData("WITH x AS (SELECT 1 AS n) TABLE x")]
     [InlineData("WITH x AS (SELECT 1 AS n) CALL slow(1)")]
+    [InlineData("WITH x AS (SELECT 1 AS n) LOAD DATA INFILE '/x' INTO TABLE t")]
     // Not SQL that a database accepts
     [InlineData(";SELECT 1")]
     [InlineData("--SELECT 1\nINSERT INTO t SELECT 1")]
