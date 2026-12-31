@@ -57,6 +57,27 @@ public class SingleStoreClientTests
     }
 
     [Fact]
+    public async Task Full_Process_List_Has_The_Complete_Statement_Of_The_Given_Ids_Only()
+    {
+        await using var client = NewClient(_fixture.Port, _fixture.Host);
+        await using var other = new SingleStoreConnection(_fixture.BuildConnectionString(_fixture.AdminUser, _fixture.AdminPassword));
+        await other.OpenAsync(TestContext.Current.CancellationToken);
+        var statement = $"SELECT SLEEP(2) AS n, '\U0001F600{new string('x', 1000)}' AS pad";
+        await using var command = other.CreateCommand();
+        command.CommandText = "SELECT CONNECTION_ID()";
+        var id = Convert.ToInt64(await command.ExecuteScalarAsync(TestContext.Current.CancellationToken));
+        command.CommandText = statement;
+        var running = command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        await Task.Delay(500, TestContext.Current.CancellationToken);
+
+        var entry = Assert.Single(await client.GetFullProcessListAsync([id], TestContext.Current.CancellationToken));
+
+        Assert.Equal(id, entry.Id);
+        Assert.Equal(statement, entry.Info);
+        await running;
+    }
+
+    [Fact]
     public async Task Killing_A_Query_That_Is_Already_Gone_Is_Not_An_Error()
     {
         await using var client = NewClient(_fixture.Port, _fixture.Host);

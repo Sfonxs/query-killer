@@ -31,6 +31,8 @@ public class SingleStoreTestFixture : IAsyncLifetime
     public const string SafeUser = "safe_user";
     public const string SafePassword = "safe-pw";
 
+    public const string WritableTable = "query_killer_tests.numbers";
+
     private const string ContainerName = "singlestore";
     private const int InternalPort = 3306;
 
@@ -38,6 +40,7 @@ public class SingleStoreTestFixture : IAsyncLifetime
     public int Port { get; private set; } = InternalPort;
     public string AdminUser { get; private set; } = RootUser;
     public string AdminPassword { get; private set; } = RootPassword;
+    public bool IsMariaDb { get; private set; }
 
     public async ValueTask InitializeAsync()
     {
@@ -115,13 +118,17 @@ public class SingleStoreTestFixture : IAsyncLifetime
     {
         await using var connection = new SingleStoreConnection(BuildConnectionString(AdminUser, AdminPassword));
         await connection.OpenAsync();
+        IsMariaDb = connection.ServerVersion.Contains("MariaDB");
 
+        await ExecuteAsync(connection, "CREATE DATABASE IF NOT EXISTS query_killer_tests");
+        await ExecuteAsync(connection, $"CREATE TABLE IF NOT EXISTS {WritableTable} (n INT)");
         await ExecuteAsync(connection, $"DROP USER IF EXISTS '{VictimUser}'@'%'");
         await ExecuteAsync(connection, $"DROP USER IF EXISTS '{SafeUser}'@'%'");
         await ExecuteAsync(connection, $"CREATE USER '{VictimUser}'@'%' IDENTIFIED BY '{VictimPassword}'");
         await ExecuteAsync(connection, $"CREATE USER '{SafeUser}'@'%' IDENTIFIED BY '{SafePassword}'");
         await ExecuteAsync(connection, $"GRANT SELECT ON *.* TO '{VictimUser}'@'%'");
         await ExecuteAsync(connection, $"GRANT SELECT ON *.* TO '{SafeUser}'@'%'");
+        await ExecuteAsync(connection, $"GRANT INSERT, DELETE ON query_killer_tests.* TO '{VictimUser}'@'%'");
     }
 
     public string BuildConnectionString(string user, string password)

@@ -30,13 +30,10 @@ internal sealed class QueryKillerService : IQueryKillerService
     public async Task RunOnceAsync(CancellationToken cancellationToken)
     {
         var stopwatch = Stopwatch.StartNew();
-        IReadOnlyList<ProcessListEntry> entries;
-        long ownConnectionId;
 
         try
         {
-            ownConnectionId = await _client.GetOwnConnectionIdAsync(cancellationToken).ConfigureAwait(false);
-            entries = await _client.GetProcessListAsync(cancellationToken).ConfigureAwait(false);
+            await PollAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -70,6 +67,16 @@ internal sealed class QueryKillerService : IQueryKillerService
             _lastConnectionErrorLogUtc = null;
         }
 
+        stopwatch.Stop();
+        _metrics.PollDurationSeconds.Observe(stopwatch.Elapsed.TotalSeconds);
+        _metrics.Polls.WithLabels("success").Inc();
+    }
+
+    private async Task PollAsync(CancellationToken cancellationToken)
+    {
+        var ownConnectionId = await _client.GetOwnConnectionIdAsync(cancellationToken).ConfigureAwait(false);
+        var entries = await _client.GetProcessListAsync(cancellationToken).ConfigureAwait(false);
+
         _metrics.ProcessListSize.Set(entries.Count);
 
         var eligiblePerUser = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -79,19 +86,19 @@ internal sealed class QueryKillerService : IQueryKillerService
         }
 
         var victims = new List<ProcessListEntry>();
+        var unclear = new List<ProcessListEntry>();
         foreach (var entry in entries)
         {
             if (entry.Id == ownConnectionId) continue;
             if (!_options.UserTimeouts.TryGetValue(entry.User, out var timeoutSeconds)) continue;
-            if (!string.Equals(entry.Command, "Query", StringComparison.OrdinalIgnoreCase)) continue;
-            if (string.IsNullOrWhiteSpace(entry.Info)) continue;
-            if (!SqlStatementClassifier.StartsWithAny(entry.Info, _options.KillableStatementPrefixes)) continue;
+            var killable = IsKillable(entry);
+            if (killable == false) continue;
 
             eligiblePerUser[entry.User] = eligiblePerUser.GetValueOrDefault(entry.User) + 1;
 
             if (entry.TimeSeconds < timeoutSeconds) continue;
 
-            victims.Add(entry);
+            (killable == true ? victims : unclear).Add(entry);
         }
 
         foreach (var user in eligiblePerUser)
@@ -104,9 +111,28 @@ internal sealed class QueryKillerService : IQueryKillerService
             await KillVictimAsync(victim, cancellationToken).ConfigureAwait(false);
         }
 
-        stopwatch.Stop();
-        _metrics.PollDurationSeconds.Observe(stopwatch.Elapsed.TotalSeconds);
-        _metrics.Polls.WithLabels("success").Inc();
+        if (unclear.Count == 0) return;
+
+        // The first 100 bytes didn't show what these are. Their complete text does, if they still run.
+        var fullEntries = await _client.GetFullProcessListAsync(unclear.Select(e => e.Id).ToHashSet(), cancellationToken).ConfigureAwait(false);
+        foreach (var entry in unclear)
+        {
+            var timeoutSeconds = _options.UserTimeouts[entry.User];
+            if (fullEntries.Any(f => f.Id == entry.Id && f.User == entry.User && f.TimeSeconds >= timeoutSeconds && IsKillable(f) == true))
+            {
+                await KillVictimAsync(entry, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    // Null when the statement's text doesn't show it.
+    private bool? IsKillable(ProcessListEntry entry)
+    {
+        // Execute: a statement prepared on the server.
+        if (!string.Equals(entry.Command, "Query", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(entry.Command, "Execute", StringComparison.OrdinalIgnoreCase)) return false;
+
+        return SqlStatementClassifier.IsKillable(entry.Info, _options.KillableStatementPrefixes);
     }
 
     private async Task KillVictimAsync(ProcessListEntry victim, CancellationToken cancellationToken)

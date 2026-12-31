@@ -1,70 +1,79 @@
 public static class SqlStatementClassifier
 {
-    public static bool StartsWithAny(string? sql, IEnumerable<string> prefixes)
+    // Whether a statement is a read that may be killed, which its main keyword decides: the first word, or after WITH the
+    // SELECT, INSERT, ... that follows the common table expressions. What comes after it doesn't count: INSERT ... WITH
+    // ... SELECT is a write. Null when the text ends (SHOW PROCESSLIST cuts it) or makes no sense before that keyword.
+    public static bool? IsKillable(string? sql, IReadOnlyCollection<string> killableKeywords)
     {
         if (string.IsNullOrWhiteSpace(sql)) return false;
 
-        var stripped = StripLeadingNoise(sql);
-        if (stripped.Length == 0) return false;
-
-        foreach (var prefix in prefixes)
+        var afterWith = false;
+        var depth = 0; // of brackets, only counted after WITH
+        var i = 0;
+        while (i < sql.Length)
         {
-            if (string.IsNullOrWhiteSpace(prefix)) continue;
+            var c = sql[i];
+            var next = i + 1 < sql.Length ? sql[i + 1] : '\0';
 
-            if (stripped.Length < prefix.Length) continue;
-            if (!stripped.AsSpan(0, prefix.Length).Equals(prefix.AsSpan(), StringComparison.OrdinalIgnoreCase)) continue;
+            if (c == '/' && next == '*')
+            {
+                // The database may execute what's in /*! ... */.
+                if (i + 2 < sql.Length && sql[i + 2] == '!') return null;
 
-            // Make sure the prefix is a whole keyword (not "SELECTOR" matching "SELECT").
-            if (stripped.Length == prefix.Length) return true;
-            var nextChar = stripped[prefix.Length];
-            if (!char.IsLetterOrDigit(nextChar) && nextChar != '_') return true;
+                var end = sql.IndexOf("*/", i + 2, StringComparison.Ordinal);
+                if (end < 0) return null;
+                i = end + 2;
+            }
+            else if (c == '#' || (c == '-' && next == '-' && i + 2 < sql.Length && char.IsWhiteSpace(sql[i + 2])))
+            {
+                var end = sql.IndexOf('\n', i);
+                if (end < 0) return null;
+                i = end + 1;
+            }
+            else if (c is '\'' or '"' or '`')
+            {
+                // A doubled quote is read as the end of one string and the start of another, which comes down to the same.
+                i++;
+                while (i < sql.Length && sql[i] != c) i += sql[i] == '\\' && c != '`' ? 2 : 1;
+                i++;
+            }
+            else if (IsWordCharacter(c))
+            {
+                var start = i;
+                while (i < sql.Length && IsWordCharacter(sql[i])) i++;
+                var mayBeCut = i == sql.Length;
+                if (afterWith && (depth != 0 || mayBeCut)) continue;
+
+                var word = sql[start..i].ToUpperInvariant();
+                if (afterWith)
+                {
+                    if (word == "SELECT") return true;
+                    if (word is "INSERT" or "REPLACE" or "UPDATE" or "DELETE") return false;
+                }
+                else if (mayBeCut)
+                {
+                    return killableKeywords.Any(k => k.StartsWith(word, StringComparison.OrdinalIgnoreCase)) ? null : false;
+                }
+                else
+                {
+                    if (!killableKeywords.Contains(word, StringComparer.OrdinalIgnoreCase)) return false;
+                    if (word != "WITH") return true;
+                    afterWith = true;
+                }
+            }
+            else
+            {
+                if (afterWith && c == '(') depth++;
+                else if (afterWith && c == ')') depth--;
+                // Nothing else belongs between the brackets and names we skip.
+                else if (depth == 0 && c != '(' && c != ',' && !char.IsWhiteSpace(c)) return null;
+                i++;
+            }
         }
 
-        return false;
+        return null;
     }
 
-    private static string StripLeadingNoise(string sql)
-    {
-        var idx = 0;
-        while (idx < sql.Length)
-        {
-            // Skip whitespace.
-            if (char.IsWhiteSpace(sql[idx]))
-            {
-                idx++;
-                continue;
-            }
-
-            // Skip /* ... */ block comments (possibly nested? MySQL/SingleStore doesn't nest, but be safe).
-            if (idx + 1 < sql.Length && sql[idx] == '/' && sql[idx + 1] == '*')
-            {
-                var end = sql.IndexOf("*/", idx + 2, StringComparison.Ordinal);
-                if (end < 0) return string.Empty;
-                idx = end + 2;
-                continue;
-            }
-
-            // Skip -- ... line comments (require the dashes to be followed by whitespace per SQL standard).
-            if (idx + 2 < sql.Length && sql[idx] == '-' && sql[idx + 1] == '-' && (char.IsWhiteSpace(sql[idx + 2]) || sql[idx + 2] == '\n'))
-            {
-                var nl = sql.IndexOf('\n', idx);
-                if (nl < 0) return string.Empty;
-                idx = nl + 1;
-                continue;
-            }
-
-            // Skip # ... line comments (MySQL extension).
-            if (sql[idx] == '#')
-            {
-                var nl = sql.IndexOf('\n', idx);
-                if (nl < 0) return string.Empty;
-                idx = nl + 1;
-                continue;
-            }
-
-            break;
-        }
-
-        return idx >= sql.Length ? string.Empty : sql[idx..];
-    }
+    // What an unquoted name can hold. U+FFFD, for a character that the database cut in half, is one of them.
+    private static bool IsWordCharacter(char c) => char.IsAsciiLetterOrDigit(c) || c is '_' or '$' or > '\x7f';
 }

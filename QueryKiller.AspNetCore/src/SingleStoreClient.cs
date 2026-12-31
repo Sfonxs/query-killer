@@ -166,14 +166,22 @@ internal sealed class SingleStoreClient : ISingleStoreClient, IAsyncDisposable
         }
     }
 
-    public async Task<IReadOnlyList<ProcessListEntry>> GetProcessListAsync(CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ProcessListEntry>> GetProcessListAsync(CancellationToken cancellationToken)
+        => GetProcessListAsync("SHOW PROCESSLIST", null, cancellationToken);
+
+    // Not information_schema.PROCESSLIST with a WHERE: SingleStore ends its Info at the first emoji.
+    public Task<IReadOnlyList<ProcessListEntry>> GetFullProcessListAsync(IReadOnlyCollection<long> ids, CancellationToken cancellationToken)
+        => GetProcessListAsync("SHOW FULL PROCESSLIST", ids, cancellationToken);
+
+    private async Task<IReadOnlyList<ProcessListEntry>> GetProcessListAsync(
+        string sql, IReadOnlyCollection<long>? ids, CancellationToken cancellationToken)
     {
         await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var connection = await EnsureConnectionLockedAsync(cancellationToken).ConfigureAwait(false);
 
-            var read = ReadProcessListAsync(connection);
+            var read = ReadProcessListAsync(connection, sql, ids);
             await WaitForCommandLockedAsync(read, cancellationToken).ConfigureAwait(false);
             return await read.ConfigureAwait(false);
         }
@@ -183,17 +191,22 @@ internal sealed class SingleStoreClient : ISingleStoreClient, IAsyncDisposable
         }
     }
 
-    private static async Task<IReadOnlyList<ProcessListEntry>> ReadProcessListAsync(SingleStoreConnection connection)
+    private static async Task<IReadOnlyList<ProcessListEntry>> ReadProcessListAsync(
+        SingleStoreConnection connection, string sql, IReadOnlyCollection<long>? ids)
     {
         var entries = new List<ProcessListEntry>();
         await using var command = connection.CreateCommand();
-        command.CommandText = "SHOW PROCESSLIST";
+        command.CommandText = sql;
 
         await using var reader = await command.ExecuteReaderAsync().ConfigureAwait(false);
         while (await reader.ReadAsync().ConfigureAwait(false))
         {
+            var id = ReadInt64(reader, "Id");
+            // Before reading Info: other statements can be 100 MB.
+            if (ids != null && !ids.Contains(id)) continue;
+
             entries.Add(new ProcessListEntry(
-                Id: ReadInt64(reader, "Id"),
+                Id: id,
                 User: ReadString(reader, "User") ?? string.Empty,
                 Host: ReadString(reader, "Host") ?? string.Empty,
                 Db: ReadString(reader, "db"),

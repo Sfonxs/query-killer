@@ -25,9 +25,10 @@ public sealed class QueryKillerMetrics
             "This service fills that gap. Every Killer.PollIntervalSeconds (default 5s) it runs SHOW PROCESSLIST against the configured cluster and, for each row, decides whether the query should be killed using these rules: " +
             "(a) the row's connection is not the killer's own (it never kills itself); " +
             "(b) the User is present in the Killer.UserTimeouts map (users not in the map are never touched); " +
-            "(c) the Command is 'Query' (so 'Sleep', 'Daemon', 'Connect', etc. are ignored); " +
-            "(d) the Info (the actual SQL, with leading comments and whitespace stripped) starts with one of Killer.KillableStatementPrefixes (default ['SELECT', 'WITH'], so INSERT / UPDATE / UPSERT / DELETE / DDL are never killed by default); " +
+            "(c) the Command is 'Query', or 'Execute' for a statement prepared on the server (so 'Sleep', 'Daemon', 'Connect', etc. are ignored); " +
+            "(d) the Info (the actual SQL, with leading comments, whitespace and opening brackets stripped) starts with one of Killer.KillableStatementPrefixes (default ['SELECT', 'WITH'], so INSERT / UPDATE / UPSERT / DELETE / DDL are never killed by default), and if that is WITH, a SELECT follows its common table expressions (so WITH ... INSERT / UPDATE / DELETE / REPLACE are never killed); " +
             "(e) the Time (seconds since the query started) is >= the user's configured timeout. " +
+            "SHOW PROCESSLIST cuts the Info at 100 bytes: when that is too short to decide (d) for a query over its timeout, the service looks at the complete one with SHOW FULL PROCESSLIST, and leaves the query alone if that doesn't settle it either. " +
             "Each match is killed with KILL QUERY <id>, which terminates the running statement but leaves the client connection alive so the application sees a clean error instead of being disconnected. " +
             "When Killer.DryRun=true the service runs the full decision pipeline and emits the same metrics (with dry_run=\"true\" on query_killer_kills_total) but skips the actual KILL — used for safe rollout. " +
             "All other query_killer_* metrics on this endpoint describe the health, throughput, and effect of this poll/kill loop. Always 1.");
@@ -57,7 +58,7 @@ public sealed class QueryKillerMetrics
 
         EligibleQueries = metricFactory.CreateGauge(
             "query_killer_eligible_queries",
-            "Number of currently active queries that match all Query Killer kill rules for this user (Command='Query', Info starts with a Killer.KillableStatementPrefixes prefix, user is in Killer.UserTimeouts) but have NOT necessarily exceeded their per-user timeout yet. " +
+            "Number of currently active queries that match all Query Killer kill rules for this user (Command='Query' or 'Execute', Info starts with a Killer.KillableStatementPrefixes prefix, user is in Killer.UserTimeouts), or may match them as far as the first 100 bytes of Info show, but have NOT necessarily exceeded their per-user timeout yet. " +
             "Sampled once per poll. This is a leading indicator of analytical load from each configured user: a transient spike during heavy analytics windows is normal, but a sustained increase is a heads-up that timeouts and kills are likely to follow. " +
             "Label: user = SingleStore username (the key from Killer.UserTimeouts).",
             new GaugeConfiguration { LabelNames = ["user"] });
