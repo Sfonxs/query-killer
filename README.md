@@ -18,7 +18,7 @@ This service fills that gap. Configure it once with a map of `username -> timeou
    - The `Info` (the actual SQL) starts with one of `Killer.KillableStatementPrefixes` (default `SELECT` and `WITH`), after any comments and opening brackets. `INSERT`, `UPDATE`, `UPSERT`, `DELETE`, `SHOW`, … are never killed by default. A `WITH` query is only killed when a `SELECT` follows its common table expressions, never a `WITH … INSERT`, `UPDATE`, `DELETE` or `REPLACE`.
    - The `Time` (seconds since the query started) is `>=` the user's configured timeout.
 
-   `SHOW PROCESSLIST` cuts the `Info` at 100 bytes. When that doesn't show what a query over its timeout is, the service looks at its complete text with `SHOW FULL PROCESSLIST`. If that doesn't show it either, the query is left alone.
+   `SHOW PROCESSLIST` cuts the `Info` at 100 bytes. When that doesn't show what a query over its timeout is, the service looks at up to 100,000 characters of it in `information_schema.PROCESSLIST` (SingleStore ends that text at the first emoji). If that doesn't show it either, the query is left alone.
 3. Each match is killed with `KILL QUERY <id>`, which terminates the running statement but leaves the client's connection alive so the application sees a clean error instead of being disconnected.
 4. Every poll, every kill, and every error is logged structurally and exported as Prometheus metrics on `/metrics`.
 

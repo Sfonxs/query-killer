@@ -244,7 +244,7 @@ public class QueryKillerServiceTests
     }
 
     [Fact]
-    public async Task Complete_Statements_Are_Not_Fetched_When_The_Process_List_Shows_Enough()
+    public async Task Nothing_More_Is_Fetched_When_The_Process_List_Shows_Enough()
     {
         var (service, client, registry, _) = Build(AliceMayTake60Seconds());
 
@@ -257,75 +257,104 @@ public class QueryKillerServiceTests
         await service.RunOnceAsync(CancellationToken.None);
 
         Assert.Equal([1L], client.Killed);
-        Assert.Empty(client.FullProcessListCalls);
+        Assert.Empty(client.StatementsCalls);
+        Assert.Equal(1, client.ProcesslistCalls);
         // Number 3 may still turn out to be a read.
         Assert.Contains("query_killer_eligible_queries{user=\"alice\"} 2", await Render(registry));
     }
 
     [Fact]
-    public async Task Complete_Statements_Are_Fetched_Once_For_All_Unclear_Queries()
+    public async Task Statements_Are_Fetched_Once_For_All_Unclear_Queries()
     {
         var (service, client, _, _) = Build(AliceMayTake60Seconds());
 
         client.Processlist.Add(MakeEntry(1, "alice", time: 60, info: CutWith));
         client.Processlist.Add(MakeEntry(2, "alice", time: 61, info: CutWith));
-        client.Processlist.Add(MakeEntry(3, "alice", time: 62, info: CutWith));
+        client.Processlist.Add(MakeEntry(3, "alice", time: 62, command: "Execute", info: CutWith));
         client.Processlist.Add(MakeEntry(4, "alice", time: 63));
-        client.FullProcesslist.Add(MakeEntry(1, "alice", time: 60, info: CutWith + ") SELECT 1"));
-        client.FullProcesslist.Add(MakeEntry(2, "alice", time: 61, info: CutWith + ") INSERT INTO t SELECT 1"));
-        client.FullProcesslist.Add(MakeEntry(3, "alice", time: 62, command: "Execute", info: CutWith + ") SELECT 1"));
+        client.Statements[1] = CutWith + ") SELECT 1";
+        client.Statements[2] = CutWith + ") INSERT INTO t SELECT 1";
+        client.Statements[3] = CutWith + ") SELECT 1";
 
         await service.RunOnceAsync(CancellationToken.None);
 
-        Assert.Equal([1L, 2L, 3L], Assert.Single(client.FullProcessListCalls));
+        Assert.Equal([1L, 2L, 3L], Assert.Single(client.StatementsCalls));
+        Assert.Equal(2, client.ProcesslistCalls);
         Assert.Equal([4L, 1L, 3L], client.Killed);
     }
 
     [Theory]
-    [InlineData(1, "alice", "Query", 60, true)]
-    [InlineData(2, "alice", "Query", 60, false)]
-    [InlineData(1, "bob", "Query", 60, false)]
-    [InlineData(1, "Alice", "Query", 60, false)]
-    [InlineData(1, "alice", "Sleep", 60, false)]
-    [InlineData(1, "alice", "Query", 0, false)]
-    [InlineData(1, "alice", "Query", 59, false)]
-    public async Task Unclear_Query_Is_Only_Killed_If_It_Still_Runs(long id, string user, string command, long time, bool killed)
+    [InlineData(CutWith + ") INSERT INTO t SELECT 1")]
+    [InlineData(CutWith)]
+    [InlineData("/*! INSERT INTO t */ SELECT 1")]
+    [InlineData(null)] // finished
+    public async Task Unclear_Query_That_Is_No_Read_Is_Not_Killed(string? statement)
     {
         var (service, client, _, _) = Build(AliceMayTake60Seconds());
 
         client.Processlist.Add(MakeEntry(1, "alice", time: 60, info: CutWith));
-        client.FullProcesslist.Add(MakeEntry(id, user, command, time, CutWith + ") SELECT 1"));
-
-        await service.RunOnceAsync(CancellationToken.None);
-
-        Assert.Single(client.FullProcessListCalls);
-        Assert.Equal(killed ? [1L] : [], client.Killed);
-    }
-
-    [Fact]
-    public async Task Unclear_Query_Whose_Complete_Statement_Is_Unclear_Too_Is_Not_Killed()
-    {
-        var (service, client, _, _) = Build(AliceMayTake60Seconds());
-
-        client.Processlist.Add(MakeEntry(1, "alice", time: 60, info: "/*! INSERT INTO t */ SELECT 1"));
-        client.FullProcesslist.AddRange(client.Processlist);
+        if (statement != null) client.Statements[1] = statement;
 
         await service.RunOnceAsync(CancellationToken.None);
 
         Assert.Empty(client.Killed);
+        Assert.Single(client.StatementsCalls);
+        Assert.Equal(1, client.ProcesslistCalls);
     }
 
-    [Fact]
-    public async Task Failing_To_Fetch_Complete_Statements_Is_A_Failed_Poll_That_Still_Kills_What_Is_Clear()
+    [Theory]
+    [InlineData(1, "alice", "Query", 60, CutWith, true)]
+    [InlineData(1, "alice", "Query", 61, CutWith, true)]
+    [InlineData(2, "alice", "Query", 60, CutWith, false)]
+    [InlineData(1, "bob", "Query", 60, CutWith, false)]
+    [InlineData(1, "Alice", "Query", 60, CutWith, false)]
+    [InlineData(1, "alice", "Sleep", 60, null, false)]
+    [InlineData(1, "alice", "Sleep", 60, CutWith, false)]
+    [InlineData(1, "alice", "Query", 60, "INSERT INTO t SELECT 1", false)]
+    [InlineData(1, "alice", "Query", 0, CutWith, false)]
+    [InlineData(1, "alice", "Query", 59, CutWith, false)]
+    public async Task Unclear_Read_Is_Only_Killed_If_It_Still_Runs(
+        long id, string user, string command, long time, string? info, bool killed)
+    {
+        var (service, client, _, _) = Build(AliceMayTake60Seconds());
+
+        client.Processlist.Add(MakeEntry(1, "alice", time: 60, info: CutWith));
+        client.Statements[1] = CutWith + ") SELECT 1";
+        client.SecondProcesslist = [MakeEntry(id, user, command, time, info)];
+
+        await service.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(2, client.ProcesslistCalls);
+        Assert.Equal(killed ? [1L] : [], client.Killed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Failing_To_Check_Unclear_Queries_Is_A_Failed_Poll_That_Still_Kills_What_Is_Clear(bool inSecondList)
     {
         var logger = new RecordingLogger<QueryKillerService>();
         var (service, client, registry, _) = Build(AliceMayTake60Seconds(), logger);
 
         client.Processlist.Add(MakeEntry(1, "alice", time: 60, info: CutWith));
         client.Processlist.Add(MakeEntry(2, "alice", time: 60));
-        client.OnGetFullProcessList = () => throw new InvalidOperationException("db down");
+        client.Statements[1] = CutWith + ") SELECT 1";
+        Task Fail() => throw new InvalidOperationException("db down");
+        if (inSecondList)
+        {
+            client.OnGetStatements = () =>
+            {
+                client.OnGetProcessList = Fail;
+                return Task.CompletedTask;
+            };
+        }
+        else
+        {
+            client.OnGetStatements = Fail;
+        }
 
         await service.RunOnceAsync(CancellationToken.None);
+        client.OnGetProcessList = null;
         await service.RunOnceAsync(CancellationToken.None);
 
         Assert.Equal([2L, 2L], client.Killed);
@@ -341,7 +370,7 @@ public class QueryKillerServiceTests
     [Theory]
     [InlineData(false, "Killed query")]
     [InlineData(true, "[DryRun] Would kill query")]
-    public async Task Unclear_Query_Is_Logged_With_What_The_Process_List_Showed(bool dryRun, string message)
+    public async Task Unclear_Read_Is_Logged_With_What_The_Process_List_Showed(bool dryRun, string message)
     {
         var logger = new RecordingLogger<QueryKillerService>();
         var options = AliceMayTake60Seconds();
@@ -349,7 +378,7 @@ public class QueryKillerServiceTests
         var (service, client, registry, _) = Build(options, logger);
 
         client.Processlist.Add(MakeEntry(1, "alice", time: 60, info: CutWith));
-        client.FullProcesslist.Add(MakeEntry(1, "alice", time: 61, info: CutWith + ") SELECT 'secret'"));
+        client.Statements[1] = CutWith + ") SELECT 'secret'";
 
         await service.RunOnceAsync(CancellationToken.None);
 

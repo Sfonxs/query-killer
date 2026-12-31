@@ -91,7 +91,10 @@ internal sealed class QueryKillerService : IQueryKillerService
         {
             if (entry.Id == ownConnectionId) continue;
             if (!_options.UserTimeouts.TryGetValue(entry.User, out var timeoutSeconds)) continue;
-            var killable = IsKillable(entry);
+            // Execute: a statement prepared on the server.
+            if (!string.Equals(entry.Command, "Query", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(entry.Command, "Execute", StringComparison.OrdinalIgnoreCase)) continue;
+            var killable = IsKillable(entry.Info);
             if (killable == false) continue;
 
             eligiblePerUser[entry.User] = eligiblePerUser.GetValueOrDefault(entry.User) + 1;
@@ -113,27 +116,24 @@ internal sealed class QueryKillerService : IQueryKillerService
 
         if (unclear.Count == 0) return;
 
-        // The first 100 bytes didn't show what these are. Their complete text does, if they still run.
-        var fullEntries = await _client.GetFullProcessListAsync(unclear.Select(e => e.Id).ToHashSet(), cancellationToken).ConfigureAwait(false);
-        foreach (var entry in unclear)
+        // The first 100 bytes didn't show what these are, so look at more of them.
+        var statements = await _client.GetStatementsAsync(unclear.Select(e => e.Id), cancellationToken).ConfigureAwait(false);
+        var reads = unclear.Where(e => IsKillable(statements.GetValueOrDefault(e.Id)) == true).ToList();
+        if (reads.Count == 0) return;
+
+        // Their connections may have moved on since the first list. Only kill what still runs, and so is what we looked at.
+        var current = await _client.GetProcessListAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var read in reads)
         {
-            var timeoutSeconds = _options.UserTimeouts[entry.User];
-            if (fullEntries.Any(f => f.Id == entry.Id && f.User == entry.User && f.TimeSeconds >= timeoutSeconds && IsKillable(f) == true))
+            if (current.Any(c => c.Id == read.Id && c.User == read.User && c.Command == read.Command && c.Info == read.Info
+                && c.TimeSeconds >= read.TimeSeconds))
             {
-                await KillVictimAsync(entry, cancellationToken).ConfigureAwait(false);
+                await KillVictimAsync(read, cancellationToken).ConfigureAwait(false);
             }
         }
     }
 
-    // Null when the statement's text doesn't show it.
-    private bool? IsKillable(ProcessListEntry entry)
-    {
-        // Execute: a statement prepared on the server.
-        if (!string.Equals(entry.Command, "Query", StringComparison.OrdinalIgnoreCase)
-            && !string.Equals(entry.Command, "Execute", StringComparison.OrdinalIgnoreCase)) return false;
-
-        return SqlStatementClassifier.IsKillable(entry.Info, _options.KillableStatementPrefixes);
-    }
+    private bool? IsKillable(string? statement) => SqlStatementClassifier.IsKillable(statement, _options.KillableStatementPrefixes);
 
     private async Task KillVictimAsync(ProcessListEntry victim, CancellationToken cancellationToken)
     {

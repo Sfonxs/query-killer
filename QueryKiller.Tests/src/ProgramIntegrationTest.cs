@@ -69,6 +69,29 @@ public class ProgramIntegrationTest
         await AssertQueryKilledAsync(query, TimeSpan.FromSeconds(10));
     }
 
+    // Not worth reading other people's 100 MB statements for.
+    [Theory]
+    [InlineData("\U0001F600", 100)]
+    [InlineData("x", 100_000)]
+    public async Task Long_Running_Read_Whose_Keyword_Is_Out_Of_Sight_Is_Not_Killed(string character, int count)
+    {
+        Assert.SkipWhen(_fixture.IsMariaDb && count == 100, "Only SingleStore ends the text at an emoji.");
+
+        await using var factory = NewFactory(dryRun: false, userTimeouts: new()
+        {
+            { SingleStoreTestFixture.VictimUser, 1 },
+        });
+        await using var connection = await OpenVictimConnectionAsync();
+        var sql = $"/* SLEEP {string.Concat(Enumerable.Repeat(character, count))} */ SELECT SLEEP(@seconds)";
+        await using var command = await NewCommandAsync(connection, sql, seconds: 4, prepare: false);
+
+        var query = command.ExecuteScalarAsync(TestContext.Current.CancellationToken);
+        await WaitUntilQueryRunningAsync(SingleStoreTestFixture.VictimUser);
+        await RunOnceAsync(factory);
+
+        Assert.Equal(0, Convert.ToInt32(await query));
+    }
+
     // The table holds 1 and 2 before each of these.
     [Theory]
     [InlineData(LongWith + "INSERT INTO " + SingleStoreTestFixture.WritableTable + " SELECT 3 + slept FROM x", false, "1,2,3")]

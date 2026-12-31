@@ -57,24 +57,45 @@ public class SingleStoreClientTests
     }
 
     [Fact]
-    public async Task Full_Process_List_Has_The_Complete_Statement_Of_The_Given_Ids_Only()
+    public async Task Statements_Are_Only_Fetched_Of_The_Given_Ids_And_Up_To_100000_Characters()
     {
-        await using var client = NewClient(_fixture.Port, _fixture.Host);
+        await using var proxy = new TcpProxy(_fixture.Host, _fixture.Port);
+        await using var client = NewClient(proxy.Port);
         await using var other = new SingleStoreConnection(_fixture.BuildConnectionString(_fixture.AdminUser, _fixture.AdminPassword));
         await other.OpenAsync(TestContext.Current.CancellationToken);
-        var statement = $"SELECT SLEEP(2) AS n, '\U0001F600{new string('x', 1000)}' AS pad";
         await using var command = other.CreateCommand();
         command.CommandText = "SELECT CONNECTION_ID()";
         var id = Convert.ToInt64(await command.ExecuteScalarAsync(TestContext.Current.CancellationToken));
+        var statement = $"SELECT SLEEP(3) AS n /* {new string('x', 1_000_000)} */";
         command.CommandText = statement;
         var running = command.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
-        await Task.Delay(500, TestContext.Current.CancellationToken);
+        await Task.Delay(1000, TestContext.Current.CancellationToken);
 
-        var entry = Assert.Single(await client.GetFullProcessListAsync([id], TestContext.Current.CancellationToken));
+        var others = await client.GetStatementsAsync([999_999_998, 999_999_999], TestContext.Current.CancellationToken);
+        var given = await client.GetStatementsAsync([id, 999_999_999], TestContext.Current.CancellationToken);
 
-        Assert.Equal(id, entry.Id);
-        Assert.Equal(statement, entry.Info);
+        Assert.Empty(others);
+        Assert.Contains("WHERE ID IN (999999998,999999999)", proxy.Sent);
+        // MariaDB cuts it at 64 KB by itself.
+        Assert.Equal(statement[..(_fixture.IsMariaDb ? 65_535 : 100_000)], Assert.Single(given).Value);
+        Assert.Equal(id, given.Keys.Single());
         await running;
+    }
+
+    [Fact]
+    public async Task Hanging_Database_Fails_Fetching_Statements_Instead_Of_Blocking_It()
+    {
+        await using var proxy = new TcpProxy(_fixture.Host, _fixture.Port);
+        await using var client = NewClient(proxy.Port);
+        await client.GetStatementsAsync([1], TestContext.Current.CancellationToken);
+
+        proxy.Freeze();
+        var statements = client.GetStatementsAsync([1], TestContext.Current.CancellationToken);
+        await Task.WhenAny(statements, Task.Delay(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken));
+        Assert.True(statements.IsFaulted);
+
+        proxy.Unfreeze();
+        await client.GetStatementsAsync([1], TestContext.Current.CancellationToken);
     }
 
     [Fact]
