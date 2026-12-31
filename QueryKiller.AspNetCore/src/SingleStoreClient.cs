@@ -207,6 +207,39 @@ internal sealed class SingleStoreClient : ISingleStoreClient, IAsyncDisposable
         return entries;
     }
 
+    public async Task<IReadOnlyDictionary<long, string?>> GetStatementsAsync(IEnumerable<long> ids, CancellationToken cancellationToken)
+    {
+        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var connection = await EnsureConnectionLockedAsync(cancellationToken).ConfigureAwait(false);
+
+            var read = ReadStatementsAsync(connection, ids);
+            await WaitForCommandLockedAsync(read, cancellationToken).ConfigureAwait(false);
+            return await read.ConfigureAwait(false);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    private static async Task<IReadOnlyDictionary<long, string?>> ReadStatementsAsync(SingleStoreConnection connection, IEnumerable<long> ids)
+    {
+        var statements = new Dictionary<long, string?>();
+        await using var command = connection.CreateCommand();
+        // Not SHOW FULL PROCESSLIST: the connector would read everyone's statements, of up to 100 MB each, into memory.
+        command.CommandText = $"SELECT ID, LEFT(INFO, 100000) AS Info FROM information_schema.PROCESSLIST WHERE ID IN ({string.Join(',', ids)})";
+
+        await using var reader = await command.ExecuteReaderAsync().ConfigureAwait(false);
+        while (await reader.ReadAsync().ConfigureAwait(false))
+        {
+            statements[ReadInt64(reader, "ID")] = ReadString(reader, "Info");
+        }
+
+        return statements;
+    }
+
     public async Task KillQueryAsync(long processId, CancellationToken cancellationToken)
     {
         await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);

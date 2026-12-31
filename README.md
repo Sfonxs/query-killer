@@ -14,9 +14,11 @@ This service fills that gap. Configure it once with a map of `username -> timeou
 2. For each row, it decides whether the query should be killed using these rules:
    - The row's connection is not our own (we never kill ourselves).
    - The `User` is present in `Killer.UserTimeouts`.
-   - The `Command` is `Query` (so `Sleep`, `Daemon`, `Connect`, etc. are ignored).
-   - The `Info` (the actual SQL) starts with one of `Killer.KillableStatementPrefixes` (default `SELECT` and `WITH`). `INSERT`, `UPDATE`, `UPSERT`, `DELETE`, `SHOW`, … are never killed by default.
+   - The `Command` is `Query`, or `Execute` for a statement prepared on the server (so `Sleep`, `Daemon`, `Connect`, etc. are ignored).
+   - The `Info` (the actual SQL) starts with one of `Killer.KillableStatementPrefixes` (default `SELECT` and `WITH`), after any comments and opening brackets. `INSERT`, `UPDATE`, `UPSERT`, `DELETE`, `SHOW`, … are never killed by default. A `WITH` query is only killed when a `SELECT` follows its common table expressions, never a `WITH … INSERT`, `UPDATE`, `DELETE` or `REPLACE`.
    - The `Time` (seconds since the query started) is `>=` the user's configured timeout.
+
+   `SHOW PROCESSLIST` cuts the `Info` at 100 bytes. When that doesn't show what a query over its timeout is, the service looks at up to 100,000 characters of it in `information_schema.PROCESSLIST` (SingleStore ends that text at the first emoji). If that doesn't show it either, the query is left alone.
 3. Each match is killed with `KILL QUERY <id>`, which terminates the running statement but leaves the client's connection alive so the application sees a clean error instead of being disconnected.
 4. Every poll, every kill, and every error is logged structurally and exported as Prometheus metrics on `/metrics`.
 
@@ -92,7 +94,7 @@ The service can be configured via [`appsettings.json`](./QueryKiller.AspNetCore/
 |--------------------------------------|------------------------------------------------------------------------------------------------------------------------------------|------------------------|
 | `Killer.PollIntervalSeconds`         | How often to run `SHOW PROCESSLIST`.                                                                                               | `5`                    |
 | `Killer.DryRun`                      | When `true`, the service logs and emits the kill metric (with `dry_run="true"`) but does **not** issue `KILL QUERY`. Use this for safe rollout. | `false`                |
-| `Killer.KillableStatementPrefixes`   | Whitelist of leading SQL keywords that mark a statement as eligible for killing. Comments and whitespace at the start of `Info` are stripped before matching. | `["SELECT", "WITH"]` |
+| `Killer.KillableStatementPrefixes`   | Whitelist of leading SQL keywords that mark a statement as eligible for killing. Comments, whitespace and opening brackets at the start of `Info` are stripped before matching. `WITH` only covers `WITH … SELECT`. | `["SELECT", "WITH"]` |
 | `Killer.UserTimeouts`                | Map of SingleStore username → timeout in seconds. Users not present in this map are **never** touched.                              | `{}`                   |
 
 #### Configuring `UserTimeouts` via environment variables
@@ -194,9 +196,9 @@ dotnet test
 
 The suite contains:
 
-- **Unit tests** for `SqlStatementClassifier` (comment stripping, prefix matching, case-insensitivity) and `QueryKillerService` (decision rules, dry-run, kill failures, throttled error logging, metrics) using a fake `ISingleStoreClient`.
+- **Unit tests** for `SqlStatementClassifier` (which statements are killable reads) and `QueryKillerService` (decision rules, dry-run, kill failures, throttled error logging, metrics) using a fake `ISingleStoreClient`.
 - **Outage tests** that put a proxy between the killer and the database: a lost connection, or a server that hangs (after the TLS handshake too), is a failed poll that is metered, logged at most once a minute and recovered from, and never holds up a shutdown.
-- **Integration tests** that exercise the full pipeline end-to-end against a real SingleStore: a long-running `SELECT SLEEP(...)` from a configured user is killed, an unconfigured user's query is left alone, and `DryRun` is verified to log+meter without issuing the kill.
+- **Integration tests** that exercise the full pipeline end-to-end against a real SingleStore: long-running reads from a configured user are killed, its writes complete, an unconfigured user's query is left alone, and `DryRun` is verified to log+meter without issuing the kill.
 
 No SingleStore license key is required — the dev container runs in trial mode automatically.
 
